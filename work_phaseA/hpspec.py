@@ -14,9 +14,9 @@ PRESETS = {
 DEFAULT_PRESET = "light_lr3e-4"          # chosen on validation in Phase A (selection.json)
 HP_DEFAULTS = dict(optimizer="adam", weight_decay=0.0, batch=64, schedule="none", step_every=50, step_gamma=0.5, grad_clip=0.0, balance=True, patience=80,
                    monitor="exact", min_delta=0.0, restore="best", plateau_patience=10)
-AUG_DEFAULTS = dict(rot=0.0, tx=0.0, ty=0.0, bright=0.0, shift=0.0, blur=0.0, noise=0.0, erase=0.0)
+AUG_DEFAULTS = dict(rot=0.0, tx=0.0, ty=0.0, bright=0.0, shift=0.0, blur=0.0, noise=0.0, erase=0.0, shear=0.0, scale=0.0)
 HP_LIMITS = dict(lr=(1e-6, 1e-1), weight_decay=(0.0, 0.1), batch=(4, 256), step_every=(1, 500), step_gamma=(0.05, 0.95), grad_clip=(0.0, 100.0), patience=(3, 500), min_delta=(0.0, 0.2), plateau_patience=(1, 100))
-AUG_LIMITS = dict(rot=(0.0, 15.0), tx=(0.0, 20.0), ty=(0.0, 10.0), bright=(0.0, 0.6), shift=(0.0, 60.0), blur=(0.0, 1.0), noise=(0.0, 40.0), erase=(0.0, 0.8))
+AUG_LIMITS = dict(rot=(0.0, 15.0), tx=(0.0, 20.0), ty=(0.0, 10.0), bright=(0.0, 0.6), shift=(0.0, 60.0), blur=(0.0, 1.0), noise=(0.0, 40.0), erase=(0.0, 0.8), shear=(0.0, 20.0), scale=(0.0, 0.3))
 OPTIMIZERS, SCHEDULES = ("adam", "adamw", "sgd"), ("none", "cosine", "step", "plateau")
 MONITORS, RESTORES = ("exact", "cer", "loss"), ("best", "last")          # what early stopping watches on the validation pages, and which weights a fold keeps when it stops
 RUN_DEFAULTS = dict(checkpoint_every=10, keep_last=2)                    # not training values: how often a fold or the final reader saves a checkpoint, and how many numbered ones are kept (the best is always kept)
@@ -24,7 +24,7 @@ RUN_LIMITS = dict(checkpoint_every=(0, 100), keep_last=(1, 10))
 HP_LABELS = {"lr": "learning rate", "optimizer": "optimizer", "weight_decay": "weight decay", "batch": "batch size", "schedule": "learning-rate schedule", "step_every": "epochs between steps (step schedule)",
              "step_gamma": "step / plateau factor (step and plateau schedules)", "grad_clip": "gradient clip (0 = off)", "balance": "balance fields when sampling", "patience": "early stopping patience, epochs", "monitor": "early stopping watches",
              "min_delta": "smallest improvement that counts", "restore": "weights kept when a fold stops", "plateau_patience": "epochs without progress before the plateau schedule lowers the rate"}
-AUG_LABELS = {"rot": "rotation, degrees", "tx": "shift sideways, pixels", "ty": "shift up/down, pixels", "bright": "brightness variation", "shift": "gray-level shift", "blur": "chance of blur",
+AUG_LABELS = {"shear": "slant, degrees", "scale": "zoom, fraction", "rot": "rotation, degrees", "tx": "shift sideways, pixels", "ty": "shift up/down, pixels", "bright": "brightness variation", "shift": "gray-level shift", "blur": "chance of blur",
               "noise": "pixel noise, gray levels", "erase": "chance of a missing patch"}
 
 

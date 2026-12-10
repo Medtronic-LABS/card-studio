@@ -1,5 +1,6 @@
 """A3: same architecture / charset / masking / NumtaDB synthetic pretraining as train_crnn.ipynb,
 but fine-tuning data and early-stopping data are page-disjoint (split.json)."""
+import math
 import collections, copy, json, os, random, re, time, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the card-studio root, for `import htr`
@@ -126,6 +127,12 @@ def train_epoch(model, dl, opt, ctc, grad_clip=0.0):
 def augment(im, rng, a):
     h, w = im.shape
     M = cv2.getRotationMatrix2D((w / 2, h / 2), rng.uniform(-a["rot"], a["rot"]), 1.0)
+    if a.get("shear") or a.get("scale"):                                   # slanted handwriting and a card photographed nearer or further: both about the cell centre
+        k = math.tan(math.radians(rng.uniform(-a.get("shear", 0), a.get("shear", 0))))
+        sx, sy = 1 + rng.uniform(-a.get("scale", 0), a.get("scale", 0)), 1 + rng.uniform(-a.get("scale", 0), a.get("scale", 0))
+        A = np.array([[sx, k, 0], [0, sy, 0], [0, 0, 1]], np.float64)
+        C = np.array([[1, 0, w / 2], [0, 1, h / 2], [0, 0, 1]], np.float64)
+        M = (C @ A @ np.linalg.inv(C) @ np.vstack([M, [0, 0, 1]]))[:2]
     M[0, 2] += rng.uniform(-a["tx"], a["tx"]); M[1, 2] += rng.uniform(-a["ty"], a["ty"])
     im = cv2.warpAffine(im, M, (w, h), borderValue=255, flags=cv2.INTER_LINEAR).astype(np.float32)
     im = im * rng.uniform(1 - a["bright"], 1 + a["bright"]) + rng.uniform(-a["shift"], a["shift"])
