@@ -271,6 +271,7 @@ def pack_field(key, kind, rng, classes, blank, reason="not trained yet", layout=
     if kind == "bp": e["bp"] = {"sys": [70, 220], "dia": [40, 130], "sys_above_dia": True}
     if kind == "mark": e["valid_values"] = ["y", "x", "-"]
     if layout != "single": e["layout"] = layout
+    if kind == "bp" and layout == "single": e["decode"] = "grammar"      # a one-line sys/dia is read as the likeliest pressure the field can hold (grammar_decode.dart), not letter by letter
     return e
 
 

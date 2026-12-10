@@ -30,7 +30,7 @@ import capacity as K
 import cards, subcells, synthgen as G
 
 OUT = K.OUT / "v2"
-BG_CARDS = ("anc", "epi_scan", "ncd_scan")
+BG_CARDS = ("anc_brac", "ncd_brac")      # the cards present in studio/cards/ (the older names anc / epi_scan / ncd_scan no longer exist)
 
 
 def register_masks():

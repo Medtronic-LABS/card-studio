@@ -41,3 +41,8 @@ cardpack/out/
 !docs/screenshots/*.png
 __pycache__/
 .DS_Store
+
+# Local secrets: never commit. .env.example is the committed template.
+.env
+.env.*
+!.env.example
