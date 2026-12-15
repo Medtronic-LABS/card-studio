@@ -8,6 +8,38 @@ Everything runs on one machine and binds to `127.0.0.1` only. There are no cloud
 
 {{STATS}}
 
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph local["Training machine (local only)"]
+        data[("public digit sets<br/>NumtaDB, BanglaDigit, MNIST")]
+        cards[("card scans, crops, labels<br/>(never committed)")]
+        cs["<b>card-studio</b><br/>label, train, measure,<br/>build card packs"]
+        data --> cs
+        cards --> cs
+    end
+    fcs["<b>frappe_card_studio</b><br/>same engine inside Frappe"]
+    pack[/".cardpack<br/>template + grid + field rules + reader"/]
+    subgraph phone["Phone (offline)"]
+        app["<b>uhis_lf_mobile</b><br/>scan the card in the visit form"]
+    end
+    cs -->|builds| pack
+    cs -. "synced engine files" .-> fcs
+    pack -->|"imported (hash and quality gates)"| app
+```
+
+```mermaid
+flowchart LR
+    photo["card photo"] --> align["align to template<br/>SIFT + RANSAC"] --> cut["cut cells<br/>from the grid"] --> ink{"ink?"}
+    ink -->|no| empty["empty"]
+    ink -->|yes| reader["reader (CRNN, ONNX)<br/>field mask"] --> decode["greedy or grammar decode<br/>(ranges, dates, sys/dia)"] --> form["visit form<br/>uncertain values flagged"]
+```
+
+Training: synthetic cells from labelled digit sets, then fine-tuning on human-labelled card cells, page-level cross-validation, and a per-field ship gate (95% lower bound at least 85% on at least 20 held-out cells). Next: one shared reader for every card, with a small layout pack per card.
+
+Full write-up with all diagrams (training stages, pack contents, the scan step by step, labels and verification, the shared reader): [`docs/architecture.md`](docs/architecture.md).
+
 ## Screenshots
 
 {{SCREENSHOTS}}
