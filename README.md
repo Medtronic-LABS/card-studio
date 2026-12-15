@@ -57,6 +57,7 @@ _Aggregate numbers from the author's own labeled data, updated 2026-11-13. Held-
 | **Card Studio** (`studio/`) | A local web app: upload and identify a card, detect and edit its layout, add filled scans (each is matched to its template, straightened and cut into cells), label cells, review and approve labels, train and gate a reader, compare runs, inspect model quality, and try photo clean-up options. Stdlib `http.server`, OpenCV, no framework. UI: [Tabler](https://tabler.io) (MIT), vendored, no CDN. Sidebar grouped into Data / Model / Tools; JS split into one file per tab under `studio/static/js/`. |
 | **Bengali HTR engine** (`htr/`) | The architecture lab behind the Train & Ship/Architecture tabs: a layer catalog (conv2d/dwsep/rnn/transformer/custom-Python blocks), legacy-spec-compatible + schema-2 + custom-module architectures (crnn, crnn-tiny/base/large, cnn-transformer, svtr-tiny, mobilenetv3-small, vgg7-bigru, or your own under `htr/custom/`), text/vocabulary/eval metrics for Bengali grapheme clusters, a dataset pipeline (manifest/splits/preprocess/augment/synth/public-dataset importers), training loop, and mobile export (ONNX, INT8 PTQ/QAT, a legacy TFLite rebuild backend, pluggable ai-edge-torch/onnx2tf backends). Pure-Python modules need no torch. |
 | **Card pack format** (`cardpack/`) | One zip holding everything a phone needs to recognise and read one card type: template, grid, field rules, reader model (ONNX, and the same weights as TensorFlow Lite), preprocessing. Versioned, hashed, validated. See [`cardpack/CARDPACK.md`](cardpack/CARDPACK.md). |
+| **Architecture** (`docs/`) | System, training pipeline, reader, pack, the scan in the app, labels and verification, and the planned shared reader, with diagrams: [`docs/architecture.md`](docs/architecture.md). Plans: [`docs/shared-reader-plan.md`](docs/shared-reader-plan.md), [`docs/digit-reader-plan.md`](docs/digit-reader-plan.md). |
 | **Training recipe** (`work_phaseA/`) | CRNN + CTC reader (about 538k parameters), page-level splits, field-masked decoding, Wilson intervals. |
 | **Tools** (`tools/`) | The leak check, screenshot capture, README generator, publish script, and `benchmark_device.py` (pushes a `.tflite` reader to a real phone over adb and times it). |
 
@@ -124,7 +125,7 @@ htr/           the Bengali HTR engine: text.py, vocab.py, catalog.py, spec.py, p
 cardpack/      card pack format: CARDPACK.md, schema/, cardpack.py (build, read, validate), synthetic.py
 work_phaseA/   training recipe and evaluation scripts (code only)
 tools/         leakcheck.py, screenshots.py, update_readme.py, publish.py, benchmark_device.py
-docs/          screenshots/ (registered in MANIFEST.json), status.json
+docs/          architecture.md, shared-reader-plan.md, digit-reader-plan.md, screenshots/ (registered in MANIFEST.json), status.json
 ```
 
 ## Keeping this page current

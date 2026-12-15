@@ -18,6 +18,7 @@ Everything runs on one machine and binds to `127.0.0.1` only. There are no cloud
 |---|---|
 | **Card Studio** (`studio/`) | A local web app: upload and identify a card, detect and edit its layout, add filled scans (each is matched to its template, straightened and cut into cells), label cells, train and gate a reader, compare runs, inspect model quality, and try photo clean-up options. Stdlib `http.server`, OpenCV, no framework. UI: [Tabler](https://tabler.io) (MIT), vendored, no CDN. |
 | **Card pack format** (`cardpack/`) | One zip holding everything a phone needs to recognise and read one card type: template, grid, field rules, reader model (ONNX, and the same weights as TensorFlow Lite), preprocessing. Versioned, hashed, validated. See [`cardpack/CARDPACK.md`](cardpack/CARDPACK.md). |
+| **Architecture** (`docs/`) | System, training pipeline, reader, pack, the scan in the app, labels and verification, and the planned shared reader, with diagrams: [`docs/architecture.md`](docs/architecture.md). Plans: [`docs/shared-reader-plan.md`](docs/shared-reader-plan.md), [`docs/digit-reader-plan.md`](docs/digit-reader-plan.md). |
 | **Training recipe** (`work_phaseA/`) | CRNN + CTC reader (about 538k parameters), page-level splits, field-masked decoding, Wilson intervals. |
 | **Tools** (`tools/`) | The leak check, screenshot capture, README generator and publish script. |
 
@@ -71,7 +72,7 @@ studio/        web app: server.py, trainer.py, detect.py, cleanup.py, mlstats.py
 cardpack/      card pack format: CARDPACK.md, schema/, cardpack.py (build, read, validate), synthetic.py
 work_phaseA/   training recipe and evaluation scripts (code only)
 tools/         leakcheck.py, screenshots.py, update_readme.py, publish.py
-docs/          screenshots/ (registered in MANIFEST.json), status.json
+docs/          architecture.md, shared-reader-plan.md, digit-reader-plan.md, screenshots/ (registered in MANIFEST.json), status.json
 ```
 
 ## Keeping this page current
