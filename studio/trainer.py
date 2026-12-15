@@ -125,6 +125,7 @@ def train_fixed(pre, rows, epochs, seed=0, cfg=CFG, arch=None, ck=None):
     cfg = cfg if isinstance(cfg, dict) else T.resolve_cfg(cfg)
     model = T.new_model(arch)
     if pre is not None: model.load_state_dict(pre)
+    model.to(T.DEVICE)          # CARDSTUDIO_DEVICE=mps trains on the Apple GPU; train_epoch moves each batch there
     dl, opt, sch = T.training_setup(model, rows, cfg, seed, epochs, mode="min"); ctc = nn.CTCLoss(blank=C.BLANK_IDX, zero_infinity=True)      # no validation pages here: a plateau schedule watches the training loss
     plateau = cfg.get("schedule", "none") == "plateau"; cp = T.Checkpointer(ck) if ck else None; hist, start = [], 1
     st = cp.load_last() if cp else None
@@ -143,6 +144,7 @@ def train_fixed(pre, rows, epochs, seed=0, cfg=CFG, arch=None, ck=None):
             else:
                 cp.wait_if_paused(lambda: cp.save_last(full()))
                 if cp.stop_requested(): cp.save_last(full()); return None
+    model.to("cpu")
     return model
 
 
@@ -244,7 +246,7 @@ def main():
             else: todo.append(f)
         status("cv", f"{len(rows)} labeled cells, {len(pages)} pages; {len(bests)} of {K} folds done", cv_done=len(bests))
         if todo:
-            with Pool(min(K, 5)) as pool:
+            with Pool(min(K, int(os.environ.get("CARDSTUDIO_FOLD_WORKERS", 5)))) as pool:          # 1 for a large network on the GPU (one copy in memory at a time)
                 pending = {f: pool.apply_async(cv_job, ((f, folds, str(merged), a.card, a.max_epochs, gspec, str(weights) if weights else None, cfg, arch, a.seed, ck, val_pages),)) for f in todo}
                 while pending:
                     for f, r in list(pending.items()):
