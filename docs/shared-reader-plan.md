@@ -85,3 +85,30 @@ Backward compatible: a pack with an embedded reader keeps working (`cardpack/1`)
 1. **Class list:** keep the full 129 classes for the shared reader. Revisit a digits-and-marks-only head if Phase 1 shows the extra classes hurt. (Avoids migrating every pack's `classes_sha256`, the trainer and the generator.)
 2. **Distribution:** bundle a default reader in the app, and also allow importing a newer reader under the same gates (hash, untrained-reader probe, held-out evidence). Newest version wins; a version is never overwritten.
 3. **Engine:** ONNX only for v1. Add TFLite later only if an on-device benchmark shows a gain (the model read is about 24 to 60 ms per card against about 1.4 s to find the card, so the engine is not the bottleneck).
+
+## 8. Update, 15 Dec 2026: revised order after the digit-data fix and the referee
+
+What changed since section 4 was written:
+
+- **Digit data bug:** 18% of the NumtaDB rows had labels attached to the wrong images, so `mixed_v1` (the pretraining behind the ANC fine-tune) learned from noisy digits. Fixed in `data/digits.csv`; pretraining has to be redone (`mixed_v2`).
+- **A referee exists:** a small ResNet digit classifier scores 98.9% mean (98.0% worst) on NumtaDB sources it never saw (see `docs/digit-reader-plan.md`). It is the independent reader for Bengali digits that nobody on the team has. Claude readers were not good enough (70% on isolated digits).
+- **No Bengali reader on the team,** so verification goes through the referee, range rules, a shape-matching review tool, and outside help (Bangladesh programme team, worker correction logs).
+- **NCD has no human-verified labels** (only 74 agreed pseudo-labels), so scoring stays on ANC until NCD cells are verified.
+
+Revised order (working days; tickets in Medtronic-LABS/leapwell, epic #23 and Jira LEAP-267):
+
+| Step | Work | Days | Gate | Ticket |
+|---|---|---|---|---|
+| 1 | Pretrain again on the fixed digit data (`mixed_v2`), same recipe as `mixed_v1` | 1 | trains and beats chance on held-out synthetic cells | #25 |
+| 2 | Fine-tune ANC from `mixed_v2`, same 13-page folds and the same human-labelled cells as `phase1-anc-mixed-v1` (96% overall; month 39/40) | 1 | not worse overall; number fields not worse | #25 |
+| 2b | **App smoke test:** build an ANC pack from step 2 (existing pack format), import it on the emulator, scan an ANC card, compare with the earlier scan | 0.5 | scan completes; reads plausible | #31 |
+| 3 | Referee on real cells: split cells into glyphs, classify, compare with the reader; first on the human-labelled month cells; then settle the pulse and month disagreements and clean the 31 ANC and 74 NCD pseudo-labels | 2 | referee at least 90% on real glyphs, else rely on person checks | #34 |
+| 4 | Range and decimal grammar, cross-visit consistency; rescan the 37 held-out ANC pages and compare plausibility and stability with the baseline scan | 2 | fewer implausible reads (for example no `62` for `6.2`) | #35 |
+| 5 | Reviewer shape-matching tool and quiz (reviewer accuracy measured on known NumtaDB glyphs); ask the Bangladesh team; check the worker correction logs | 2, in parallel | at least 97% reviewer accuracy on the quiz | #35, #32 |
+| 6 | Shared reader v1: pooled fine-tune on ANC and NCD cells; Phase 1 exit test from section 4 (not worse than per-card on the same verified cells) | 2 | else keep per-card readers | #25 |
+| 7 | Pack format v2, shared-reader store, `anc` and `ncd_brac` packs, unit tests, emulator run | 4 | sections 4, phases 2 and 3 | #25, #31 |
+| 8 | Per-field ship decision (95% lower bound at least 85% on at least 20 held-out cells), real-phone test, release | 3 | section 4, phase 4 | #29, #31 |
+
+Decision points: after step 2 (did the fixed pretraining help?), after step 3 (does the referee work on real cells?), after step 6 (shared reader or per-card). About 3 weeks in total, as estimated earlier; the main dependency is still verified number labels (steps 3 and 5).
+
+Not changing: the architecture in sections 1 to 3, the 129 classes, ONNX only for v1, bundling a default reader.
