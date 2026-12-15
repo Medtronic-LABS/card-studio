@@ -42,7 +42,6 @@ cardpack/out/
 __pycache__/
 .DS_Store
 
-# Local secrets: never commit. .env.example is the committed template.
+# Local secrets: never commit (tools/leakcheck.py allows no .env* file in the repo).
 .env
 .env.*
-!.env.example
