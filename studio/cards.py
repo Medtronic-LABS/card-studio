@@ -272,6 +272,7 @@ def pack_field(key, kind, rng, classes, blank, reason="not trained yet", layout=
     if kind == "mark": e["valid_values"] = ["y", "x", "-"]
     if layout != "single": e["layout"] = layout
     if kind == "bp" and layout == "single": e["decode"] = "grammar"      # a one-line sys/dia is read as the likeliest pressure the field can hold (grammar_decode.dart), not letter by letter
+    if layout == "single" and (kind == "date" or (kind == "number" and rng)): e["decode"] = "grammar"      # a ranged number or a date: only values the field can hold (no 62 for a glucose of 6.2)
     return e
 
 
