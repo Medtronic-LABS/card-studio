@@ -154,10 +154,10 @@ Every training run, experiment record and outside experiment can be browsed and 
 ```sh
 python3 -m venv studio/.venv-mlflow && studio/.venv-mlflow/bin/pip install mlflow
 python studio/mlflow_sync.py sync        # log new or changed runs (studio/runs) and experiment records
-python studio/mlflow_sync.py ui          # http://127.0.0.1:8790 (5000 is AirPlay on macOS)
+python studio/mlflow_sync.py ui          # http://127.0.0.1:8790/mlflow/ (5000 is AirPlay on macOS)
 ```
 
-Or press **Open MLflow** on the History tab: it logs any new runs in the background and starts the UI. A Studio training run is logged automatically when it ends (set `CARDSTUDIO_MLFLOW=0` to turn that off).
+Or open the **Experiment tracking** tab (Model group): Studio starts MLflow, logs any new runs in the background and shows the MLflow UI inside Studio (proxied under `/mlflow/`, so it stays on Studio's own origin). A Studio training run is logged automatically when it ends (set `CARDSTUDIO_MLFLOW=0` to turn that off).
 
 Each run carries its parameters (card, preset, seed, architecture, starting weights, every recipe and augmentation value), held-out exact match with its interval, CER, per-field scores, fields that ship, the learning curve of every fold, a readable `train_config.yaml`, the best checkpoint of every fold and the exported reader. Predictions, labels and crops are never logged. Experiments run outside the trainer get in by writing an `mlflow_record.json` (name, params, metrics, curves, config, artifacts, checkpoints) and running `python studio/mlflow_sync.py import DIR`.
 
