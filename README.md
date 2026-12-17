@@ -147,11 +147,27 @@ python tools/leakcheck.py .                                    # nothing patient
 
 With the studio running, open `/api/docs` (for example http://127.0.0.1:8793/api/docs) for a Swagger UI of every `/api/...` route, or `/openapi.json` for the spec. Swagger UI is vendored (Apache-2.0), so it works offline and nothing leaves the machine. The spec lists routes and path parameters but does not model request or response bodies. It is generated from `studio/server.py`: after adding a route run `python tools/gen_openapi.py` (a test fails if it is stale).
 
+## Experiment tracking (MLflow)
+
+Every training run, experiment record and outside experiment can be browsed and compared in a local [MLflow](https://mlflow.org) UI. MLflow lives in its own virtualenv so Studio and the trainer never import it:
+
+```sh
+python3 -m venv studio/.venv-mlflow && studio/.venv-mlflow/bin/pip install mlflow
+python studio/mlflow_sync.py sync        # log new or changed runs (studio/runs) and experiment records
+python studio/mlflow_sync.py ui          # http://127.0.0.1:8790 (5000 is AirPlay on macOS)
+```
+
+Or press **Open MLflow** on the History tab: it logs any new runs in the background and starts the UI. A Studio training run is logged automatically when it ends (set `CARDSTUDIO_MLFLOW=0` to turn that off).
+
+Each run carries its parameters (card, preset, seed, architecture, starting weights, every recipe and augmentation value), held-out exact match with its interval, CER, per-field scores, fields that ship, the learning curve of every fold, a readable `train_config.yaml`, the best checkpoint of every fold and the exported reader. Predictions, labels and crops are never logged. Experiments run outside the trainer get in by writing an `mlflow_record.json` (name, params, metrics, curves, config, artifacts, checkpoints) and running `python studio/mlflow_sync.py import DIR`.
+
+The store (`studio/mlflow.db`, `studio/mlruns/`) holds trained weights of patient-derived data: it is gitignored and the UI listens on 127.0.0.1 only.
+
 ## Layout
 
 ```
 studio/        web app: server.py, trainer.py, detect.py, cleanup.py, mlstats.py, analysis.py, history.py, experiments.py,
-                review.py, active.py, autotrain.py, promote.py, ... static/js/ (one file per tab), and tests/
+                review.py, active.py, autotrain.py, promote.py, mlflow_sync.py, ... static/js/ (one file per tab), and tests/
 htr/           the Bengali HTR engine: text.py, vocab.py, catalog.py, spec.py, presets.py, legacy.py, custom/, data/, eval/,
                 export/, nn/, train/ - see each module's own docstring
 cardpack/      card pack format: CARDPACK.md, schema/, cardpack.py (build, read, validate), synthetic.py

@@ -1,6 +1,6 @@
 /* History tab: past runs, ticking two to compare, paired comparison, experiment records. */
 let RUNSEL=[];
-async function loadHistory(){const rs=await api('/api/runs');RUNSEL=RUNSEL.filter(n=>rs.some(r=>r.name===n));
+async function loadHistory(){mlflowStatus();const rs=await api('/api/runs');RUNSEL=RUNSEL.filter(n=>rs.some(r=>r.name===n));
  $('runs').innerHTML=rs.length?`<table class="table table-vcenter"><tr><th></th><th>Run</th><th>Finished</th><th>Labels</th><th>Held-out exact [95%]</th><th>Shipped</th><th>Gate</th><th>State</th><th></th></tr>`+rs.map(r=>`<tr><td><input type="checkbox" ${RUNSEL.includes(r.name)?'checked':''} onchange="runTick('${r.name}',this.checked)" aria-label="select ${esc(r.name)}"></td><td><b>${esc(r.name)}</b>${r.pack?`<div class="tag">${esc(r.pack.id)} v${r.pack.version}</div>`:''}</td><td>${esc(r.when)}</td><td>${r.n_cells??'-'} cells<div class="tag">${r.n_pages??'-'} pages</div></td><td>${pct1(r.exact)} <span class="tag">[${pct1(r.lo)}-${pct1(r.hi)}]</span></td><td>${r.shipped}<span class="tag"> / ${r.fields}</span></td><td class="tag">${r.target??'-'}% · min ${r.min_n??'-'}</td><td><span class="badge ${r.state==='done'?'bg-green-lt':r.state==='error'?'bg-red-lt':'bg-secondary-lt'}">${esc(r.state)}</span></td><td><button class="btn" onclick="runDetail('${r.name}')">Details</button></td></tr>`).join('')+'</table>':'No runs yet. Open Train &amp; ship to start one.';
  cmpHint()}
 function runTick(n,on){RUNSEL=RUNSEL.filter(x=>x!==n);if(on)RUNSEL.push(n);if(RUNSEL.length>2)RUNSEL.shift();loadHistory()}
@@ -39,3 +39,9 @@ async function expOpen(id,el){const box=el.querySelector('.expbody');if(box.data
  box.innerHTML=`<div><b>Question.</b> ${esc(e.question||'')}</div><div style="margin-top:4px"><b>Data.</b> ${Object.values(e.data||{}).map(x=>esc(String(x))).join(' · ')}</div>${e.recipe?`<div style="margin-top:4px"><b>Recipe.</b> ${esc(e.recipe)}</div>`:''}
   ${base||tr?`<table class="table table-vcenter" style="margin-top:8px"><tr><th>Setup</th><th>Exact match</th><th>CER</th><th></th></tr>${base}${tr}</table>`:''}${tb}${tc}
   <ul style="padding-left:18px;margin-top:8px">${(e.notes||[]).map(n=>`<li>${esc(n)}</li>`).join('')}</ul><div>Sources: ${(e.source_files||[]).map(x=>`<code>${esc(x)}</code>`).join(', ')}</div>`}catch(er){box.innerHTML=`<span class="bad">${esc(er.message)}</span>`}}
+
+// ---------------------------------------------------------------- MLflow (studio/mlflow_sync.py)
+async function mlflowStatus(){const el=document.getElementById('mlflowst');if(!el)return;try{const s=await api('/api/mlflow');
+ el.innerHTML=!s.available?'MLflow is not installed. <code>'+s.install+'</code>':(s.running?'Running at <a href="'+s.url+'" target="_blank" rel="noopener">'+s.url+'</a>. Store: <code>'+s.store+'</code>':'Not running. Open starts it on '+s.url+' and logs any new runs.')}catch(e){el.textContent='MLflow status unavailable: '+e.message}}
+async function mlflowOpen(){const el=document.getElementById('mlflowst');const w=window.open('about:blank','_blank');el.textContent='Logging new runs and starting MLflow…';
+ try{const s=await api('/api/mlflow/open',{method:'POST'});if(w)w.location=s.url;else window.open(s.url,'_blank');mlflowStatus()}catch(e){if(w)w.close();el.textContent='Could not start MLflow: '+e.message}}

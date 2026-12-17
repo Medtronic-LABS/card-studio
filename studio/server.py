@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cardpack"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the card-studio root, for `import htr`
 import cardpack as cp
 from detect import detect_layout, load_normalized, match_score
-import gridconv, corrections, history, deskew, cleanup, mlstats, analysis, experiments, provenance, cards, scans, labeling, labelstudio, tflite_export, suggest, datasize, labruns, pretrained, external, extreader, testset, seedexp, datachecks, datasets, settings as train_settings
+import gridconv, corrections, history, deskew, cleanup, mlstats, analysis, experiments, provenance, cards, scans, labeling, labelstudio, tflite_export, suggest, datasize, labruns, pretrained, external, extreader, testset, seedexp, datachecks, datasets, mlflow_sync, settings as train_settings
 from urllib.parse import parse_qs, urlparse
 
 HERE = Path(__file__).resolve().parent
@@ -488,6 +488,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, experiments.load(p.rsplit("/", 1)[1]))
             except KeyError as e: return self._err(404, str(e).strip("'\""))
             except ValueError as e: return self._err(400, str(e))
+        if p == "/api/mlflow": return self._send(200, mlflow_sync.status())
         if p == "/api/cards": return self._send(200, cards.list_cards())
         if p == "/api/jobs": return self._send(200, labruns.jobs())
         if p == "/api/pretrained": return self._send(200, pretrained.list_all())
@@ -638,6 +639,9 @@ class H(BaseHTTPRequestHandler):
             if self.path == "/api/train/start": return self._send(200, start_training(json.loads(body or b"{}")))
             if self.path == "/api/train/settings/check": return self._send(200, check_settings(json.loads(body or b"{}")))
             if self.path == "/api/train/stop": return self._send(200, stop_training())
+            if self.path == "/api/mlflow/open":                     # log new runs in the background, start the UI (127.0.0.1) if it is down, -> its address
+                try: mlflow_sync.sync_background(); return self._send(200, mlflow_sync.start_ui())
+                except RuntimeError as e: return self._err(503, str(e))
             if self.path == "/api/train/pause": return self._send(200, pause_training())
             if self.path == "/api/train/unpause": return self._send(200, unpause_training())
             if self.path == "/api/train/resume": return self._send(200, resume_training(json.loads(body or b"{}")))

@@ -351,5 +351,16 @@ def main():
         raise
 
 
+def _log_to_mlflow():
+    """When MLflow is set up (studio/mlflow_sync.py), log the run that just ended, in its own process. Never fails the run. CARDSTUDIO_MLFLOW=0 turns it off."""
+    if os.environ.get("CARDSTUDIO_MLFLOW", "1") == "0": return
+    try:
+        import mlflow_sync
+        args = [x for x in sys.argv[1:] if not x.startswith("-")]
+        if args and mlflow_sync.available() and (mlflow_sync.RUNS / Path(args[0]).name).is_dir(): mlflow_sync.sync_background(Path(args[0]).name)
+    except Exception: pass
+
+
 if __name__ == "__main__":
-    main()
+    try: main()
+    finally: _log_to_mlflow()

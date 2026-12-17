@@ -17,6 +17,10 @@ studio/labelstudio.json
 studio/labelstudio-data/
 studio/imports/
 studio/experiments/
+studio/mlflow.db
+studio/mlruns/
+studio/mlflow.log
+studio/.venv-mlflow/
 cardpack/out/
 .dist/
 *.cardpack
