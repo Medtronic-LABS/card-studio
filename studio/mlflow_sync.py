@@ -141,6 +141,7 @@ def run_record(run_dir):
     if r.get("pack"): tags.update({"pack.id": r["pack"].get("id"), "pack.version": str(r["pack"].get("version"))})
     return {"name": run_dir.name, "params": params, "metrics": m, "curves": curves, "files": files, "checkpoints": ckpts, "readers": readers,
             "config": cfg, "tags": tags, "fingerprint": fingerprint(run_dir), "description": run_description(run_dir.name, cfg, r, st),
+            "system": _system_rows(run_dir, "system.json"), "traces": None, "model": (run_dir / "reader.onnx") if (run_dir / "reader.onnx").exists() else None, "register_as": None,
             "experiment_description": RUNS_GUIDE}
 
 
@@ -184,7 +185,7 @@ def fingerprint(run_dir):
     return "|".join([f"v{RECORD_VERSION}"] + parts)
 
 
-RECORD_VERSION = 2          # bump when what a run logs changes, so every run is logged again once
+RECORD_VERSION = 3          # bump when what a run logs changes, so every run is logged again once
 
 
 def outside_record(path):
@@ -201,7 +202,17 @@ def outside_record(path):
             "files": [base / a for a in d.get("artifacts") or [] if (base / a).exists()],
             "checkpoints": [base / a for a in d.get("checkpoints") or [] if (base / a).exists()], "readers": [base / a for a in d.get("readers") or [] if (base / a).exists()],
             "config": d.get("config"), "fingerprint": f"{int(Path(path).stat().st_mtime)}:{Path(path).stat().st_size}",
-            "run_name": d.get("run_name"), "description": d.get("description"), "experiment_description": d.get("experiment_description")}
+            "run_name": d.get("run_name"), "description": d.get("description"), "experiment_description": d.get("experiment_description"),
+            "system": _system_rows(base, d.get("system")), "traces": (base / d["traces"]) if d.get("traces") and (base / d["traces"]).exists() else None,
+            "model": (base / d["model"]) if d.get("model") and (base / d["model"]).exists() else None, "register_as": d.get("register_as")}
+
+
+def _system_rows(base, spec):
+    """System samples: a list of {t, <metric>: value}, or a file name holding such a list (or {"rows": [...]})."""
+    if isinstance(spec, list): return spec
+    if isinstance(spec, str) and (base / spec).exists():
+        d = _load(base / spec); return d.get("rows", []) if isinstance(d, dict) else (d or [])
+    return []
 
 
 def is_running(port=PORT):
@@ -291,7 +302,44 @@ def log_record(rec, experiment, checkpoints=True, log=print):
         if checkpoints:
             for c in rec["checkpoints"]: mlflow.log_artifact(str(c), "checkpoints")
             for c in rec["readers"]: mlflow.log_artifact(str(c), "reader")
+        _log_system(client, rid, rec.get("system") or [])
+        if rec.get("model") and checkpoints: _log_model(mlflow, rec["model"], rec.get("register_as"), log)
+    if rec.get("traces"): _log_traces(client, eid, rid, rec["traces"], log)
     log(f"logged {rec['name']} -> {experiment}"); return "logged"
+
+
+def _log_system(client, rid, rows):
+    """Machine samples as system/<name> metrics (the run's System metrics tab), step = sample number, timestamp = when it was taken."""
+    from mlflow.entities import Metric
+    if not rows: return
+    t0 = int(time.time() * 1000) - int(1000 * float(rows[-1].get("t", len(rows))))
+    ms = [Metric(f"system/{k}", float(v), t0 + int(1000 * float(r.get("t", i))), i) for i, r in enumerate(rows) for k, v in r.items() if k != "t" and isinstance(v, (int, float))]
+    for i in range(0, len(ms), 900): client.log_batch(rid, metrics=ms[i:i + 900])
+
+
+def _log_model(mlflow, path, register_as, log):
+    """The ONNX reader as an MLflow model (the run's Logged models, and the registry when register_as is given). Needs the onnx package."""
+    try:
+        import onnx, mlflow.onnx
+        mlflow.onnx.log_model(onnx.load(str(path)), name="reader", registered_model_name=register_as or None)
+    except Exception as e:                                                                    # a model that cannot be logged must not lose the rest of the run
+        log(f"  model not logged ({type(e).__name__}: {e}); the file is still under artifacts")
+
+
+def _log_traces(client, eid, rid, path, log):
+    """traces.json -> MLflow traces linked to the run: [{name, start_ns, end_ns, inputs, outputs, tags, spans: [{name, type, start_ns, end_ns,
+    inputs, outputs, attributes}]}]."""
+    try:
+        for t in _load(path) or []:
+            root = client.start_trace(t["name"], span_type="CHAIN", inputs=t.get("inputs"), tags={k: str(v) for k, v in (t.get("tags") or {}).items()},
+                                      experiment_id=eid, start_time_ns=int(t["start_ns"]), run_id=rid)
+            for sp in t.get("spans", []):
+                c = client.start_span(sp["name"], trace_id=root.trace_id, parent_id=root.span_id, span_type=sp.get("type", "UNKNOWN"), inputs=sp.get("inputs"),
+                                      attributes=sp.get("attributes") or {}, start_time_ns=int(sp["start_ns"]))
+                client.end_span(root.trace_id, c.span_id, outputs=sp.get("outputs"), end_time_ns=int(sp["end_ns"]))
+            client.end_trace(root.trace_id, outputs=t.get("outputs"), end_time_ns=int(t["end_ns"]))
+    except Exception as e:
+        log(f"  traces not logged ({type(e).__name__}: {e})")
 
 
 def experiment_records():

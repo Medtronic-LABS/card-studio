@@ -81,6 +81,26 @@ class Helpers(unittest.TestCase):
         self.assertEqual(set(s), {"available", "running", "url", "store", "install"}); self.assertFalse(s["running"]); self.assertTrue(s["url"].startswith("http://127.0.0.1:"))
 
 
+class SystemSamples(unittest.TestCase):
+    def test_sampler_writes_rows_and_records_read_them(self):
+        try: import psutil  # noqa: F401
+        except ImportError: self.skipTest("psutil not installed")
+        import sysmon
+        with tempfile.TemporaryDirectory() as t:
+            d = make_run(t)
+            with sysmon.SysMon(d / "system.json", every=0.2): time.sleep(0.7)
+            rows = M.run_record(d)["system"]
+            self.assertGreaterEqual(len(rows), 2); self.assertIn("cpu_utilization_percentage", rows[0]); self.assertIn("t", rows[0])
+
+    def test_outside_record_extras(self):
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / "traces.json").write_text("[]"); (Path(t) / "reader.onnx").write_bytes(b"x")
+            (Path(t) / "mlflow_record.json").write_text(json.dumps({"name": "E", "params": {}, "metrics": {}, "system": [{"t": 1, "cpu_utilization_percentage": 5}],
+                                                                    "traces": "traces.json", "model": "reader.onnx", "register_as": "m"}))
+            r = M.outside_record(Path(t) / "mlflow_record.json")
+            self.assertEqual((len(r["system"]), r["traces"].name, r["model"].name, r["register_as"]), (1, "traces.json", "reader.onnx", "m"))
+
+
 class ProxyGuard(unittest.TestCase):
     """/mlflow/ is proxied by Studio: same Host and same-origin rules as the rest of Studio, without the X-Card-Studio header."""
     def setUp(self):

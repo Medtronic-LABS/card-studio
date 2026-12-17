@@ -361,6 +361,17 @@ def _log_to_mlflow():
     except Exception: pass
 
 
+def _sysmon():
+    """Machine samples for the run (studio/sysmon.py) into RUN_DIR/system.json; a no-op context when psutil is missing."""
+    import contextlib
+    args = [x for x in sys.argv[1:] if not x.startswith("-")]
+    try:
+        import sysmon
+        return sysmon.SysMon(Path(args[0]) / "system.json") if args else contextlib.nullcontext()
+    except Exception: return contextlib.nullcontext()
+
+
 if __name__ == "__main__":
-    try: main()
+    try:
+        with _sysmon(): main()
     finally: _log_to_mlflow()
