@@ -140,7 +140,39 @@ def run_record(run_dir):
     tags = {"source": "studio/runs", "state": st.get("stage", "?"), "detail": _clip(st.get("detail", ""))}
     if r.get("pack"): tags.update({"pack.id": r["pack"].get("id"), "pack.version": str(r["pack"].get("version"))})
     return {"name": run_dir.name, "params": params, "metrics": m, "curves": curves, "files": files, "checkpoints": ckpts, "readers": readers,
-            "config": cfg, "tags": tags, "fingerprint": fingerprint(run_dir)}
+            "config": cfg, "tags": tags, "fingerprint": fingerprint(run_dir), "description": run_description(run_dir.name, cfg, r, st),
+            "experiment_description": RUNS_GUIDE}
+
+
+RUNS_GUIDE = """Every **Train & ship** run of Card Studio (`studio/runs/<run>`), logged by `studio/mlflow_sync.py`.
+
+**How a run is scored.** Each labelled cell is read once by a model that never saw its page (pooled 5-fold cross-validation split by page, or a fixed
+train/validation/test split when chosen). These are held-out numbers. Cells on one page are correlated, so intervals are optimistic, and the labels
+are team-reviewed machine suggestions, not verified readings.
+
+**Metrics**
+- `cv.exact`: share of held-out cells read exactly right; `cv.lo` / `cv.hi`: its 95% Wilson interval; `cv.cer`: character error rate.
+- `fields.shipped` / `fields.total`: fields whose 95% lower bound meets the ship target (default 85% on at least 20 cells).
+- `field.<row>.exact|lo|cer|n`: the same per field (row_01 visit date, row_02 gestational month, row_03 weight, row_05 temperature, row_06 pulse,
+  row_07 blood pressure, row_11 glucose, row_12 hemoglobin, row_10 and row_13-18 marks).
+- `fold<k>.loss|val_exact|val_cer|lr`: the learning curve of each fold by epoch (open a run, Model metrics).
+
+**Artifacts**: `train_config.yaml` (arguments, recipe, architecture), `run_files/` (results, arguments, status), `checkpoints/` (best weights of every fold),
+`reader/` (the exported reader when the run made one). Predictions, labels and crops are never logged."""
+
+
+def run_description(name, cfg, r, st):
+    """A short Markdown summary for a Studio run's Description box."""
+    cv = r.get("cv_all") or {}; fields = r.get("fields") or []; a = cfg.get("args") or {}; mdl = cfg.get("model") or {}
+    pct = lambda v: "-" if v is None else f"{100 * v:.1f}%"
+    L = [f"**{name}**: card `{cfg.get('card')}`, {mdl.get('name') or 'crnn'}" + (f" ({mdl['params'] / 1e6:.2f}M parameters)" if mdl.get("params") else "") +
+         f", starting weights `{a.get('pretrained', 'auto')}`, preset `{a.get('config')}`, seed {a.get('seed')}.", "",
+         f"State: {st.get('stage', '?')}. {st.get('detail', '')}", ""]
+    if cv: L += [f"Held-out exact match **{pct(cv.get('exact'))}** (95% {pct(cv.get('lo'))} to {pct(cv.get('hi'))}), CER {pct(cv.get('cer'))}, on {r.get('n_cells')} cells from {r.get('n_pages')} pages, split by {r.get('split_unit', 'page')}.", ""]
+    if fields:
+        L += [f"Fields that meet the ship gate: {sum(f.get('status') == 'ship' for f in fields)} of {len(fields)}.", "", "| field | cells | exact | 95% low | CER |", "|---|---:|---:|---:|---:|"]
+        L += [f"| {f['field']} | {f.get('n')} | {pct(f.get('exact'))} | {pct(f.get('lo'))} | {pct(f.get('cer'))} |" for f in fields]
+    return "\n".join(L)
 
 
 def fingerprint(run_dir):
@@ -149,12 +181,16 @@ def fingerprint(run_dir):
     for n in ("status.json", "results.json"):
         p = run_dir / n
         if p.exists(): st = p.stat(); parts.append(f"{n}:{int(st.st_mtime)}:{st.st_size}")
-    return "|".join(parts)
+    return "|".join([f"v{RECORD_VERSION}"] + parts)
+
+
+RECORD_VERSION = 2          # bump when what a run logs changes, so every run is logged again once
 
 
 def outside_record(path):
-    """An mlflow_record.json written by an experiment script: {name, experiment?, params, metrics, curves?, tags?, config?, artifacts?,
-    checkpoints?, readers?}. config becomes train_config.yaml; file paths are relative to the record's folder."""
+    """An mlflow_record.json written by an experiment script: {name, run_name?, description?, experiment?, experiment_description?, params,
+    metrics, curves?, tags?, config?, artifacts?, checkpoints?, readers?}. description and experiment_description are Markdown shown on the run's
+    and the experiment's page; config becomes train_config.yaml; file paths are relative to the record's folder."""
     d = _load(path)
     if not isinstance(d, dict) or not d.get("name"): return None
     base = Path(path).parent
@@ -164,7 +200,8 @@ def outside_record(path):
             "tags": {**{k: _clip(v) for k, v in (d.get("tags") or {}).items()}, "source": str(base)},
             "files": [base / a for a in d.get("artifacts") or [] if (base / a).exists()],
             "checkpoints": [base / a for a in d.get("checkpoints") or [] if (base / a).exists()], "readers": [base / a for a in d.get("readers") or [] if (base / a).exists()],
-            "config": d.get("config"), "fingerprint": f"{int(Path(path).stat().st_mtime)}:{Path(path).stat().st_size}"}
+            "config": d.get("config"), "fingerprint": f"{int(Path(path).stat().st_mtime)}:{Path(path).stat().st_size}",
+            "run_name": d.get("run_name"), "description": d.get("description"), "experiment_description": d.get("experiment_description")}
 
 
 def is_running(port=PORT):
@@ -236,12 +273,14 @@ def log_record(rec, experiment, checkpoints=True, log=print):
     """Log one record, replacing an earlier log of the same name whose fingerprint differs. -> 'logged' | 'unchanged'."""
     mlflow = _mlflow(); from mlflow.tracking import MlflowClient
     client = MlflowClient(); eid = _experiment(mlflow, experiment)
+    if rec.get("experiment_description"): client.set_experiment_tag(eid, "mlflow.note.content", rec["experiment_description"])        # shown at the top of the experiment
     old = client.search_runs([eid], filter_string=f"tags.`cardstudio.name` = '{rec['name']}'")
     if any(r.data.tags.get("cardstudio.fingerprint") == rec["fingerprint"] for r in old): return "unchanged"
     for r in old: client.delete_run(r.info.run_id)
-    with mlflow.start_run(experiment_id=eid, run_name=rec["name"]) as run:
+    with mlflow.start_run(experiment_id=eid, run_name=rec.get("run_name") or rec["name"]) as run:
         rid = run.info.run_id
         mlflow.set_tags({**{k: v for k, v in rec["tags"].items() if v is not None}, "cardstudio.name": rec["name"], "cardstudio.fingerprint": rec["fingerprint"]})
+        if rec.get("description"): mlflow.set_tag("mlflow.note.content", rec["description"])                                          # the run's Description box
         if rec["params"]: mlflow.log_params({k: _clip(v) for k, v in rec["params"].items()})
         if rec["metrics"]: mlflow.log_metrics({k: float(v) for k, v in rec["metrics"].items()})
         for key, pts in rec["curves"].items():
