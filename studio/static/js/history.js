@@ -40,8 +40,12 @@ async function expOpen(id,el){const box=el.querySelector('.expbody');if(box.data
   ${base||tr?`<table class="table table-vcenter" style="margin-top:8px"><tr><th>Setup</th><th>Exact match</th><th>CER</th><th></th></tr>${base}${tr}</table>`:''}${tb}${tc}
   <ul style="padding-left:18px;margin-top:8px">${(e.notes||[]).map(n=>`<li>${esc(n)}</li>`).join('')}</ul><div>Sources: ${(e.source_files||[]).map(x=>`<code>${esc(x)}</code>`).join(', ')}</div>`}catch(er){box.innerHTML=`<span class="bad">${esc(er.message)}</span>`}}
 
-// ---------------------------------------------------------------- MLflow (studio/mlflow_sync.py)
+// ---------------------------------------------------------------- MLflow (studio/mlflow_sync.py, proxied by Studio under /mlflow/)
 async function mlflowStatus(){const el=document.getElementById('mlflowst');if(!el)return;try{const s=await api('/api/mlflow');
- el.innerHTML=!s.available?'MLflow is not installed. <code>'+s.install+'</code>':(s.running?'Running at <a href="'+s.url+'" target="_blank" rel="noopener">'+s.url+'</a>. Store: <code>'+s.store+'</code>':'Not running. Open starts it on '+s.url+' and logs any new runs.')}catch(e){el.textContent='MLflow status unavailable: '+e.message}}
-async function mlflowOpen(){const el=document.getElementById('mlflowst');const w=window.open('about:blank','_blank');el.textContent='Logging new runs and starting MLflow…';
- try{const s=await api('/api/mlflow/open',{method:'POST'});if(w)w.location=s.url;else window.open(s.url,'_blank');mlflowStatus()}catch(e){if(w)w.close();el.textContent='Could not start MLflow: '+e.message}}
+ el.innerHTML=!s.available?'MLflow is not installed. <code>'+s.install+'</code>':(s.running?'MLflow is running. Store: <code>'+s.store+'</code>':'MLflow starts when you open Experiment tracking.')}catch(e){el.textContent='MLflow status unavailable: '+e.message}}
+async function mlflowInit(){const el=$('mlflowtab'),fr=$('mlflowframe');try{let s=await api('/api/mlflow');
+ if(!s.available){el.innerHTML='MLflow is not installed. Run <code>'+s.install+'</code> and reload.';return}
+ if(!s.running){el.textContent='Starting MLflow and logging new runs…';s=await api('/api/mlflow/open',{method:'POST'})}
+ el.innerHTML='Running on this machine. Store: <code>'+s.store+'</code>';if(!fr.getAttribute('src'))fr.src='/mlflow/'}catch(e){el.textContent='Could not start MLflow: '+e.message}}
+async function mlflowSync(){const el=$('mlflowtab');try{await api('/api/mlflow/sync',{method:'POST'});el.textContent='Logging new runs in the background; press Reload in a few seconds.'}catch(e){el.textContent='Could not log runs: '+e.message}}
+function mlflowReload(){const fr=$('mlflowframe');fr.src=fr.getAttribute('src')||'/mlflow/'}

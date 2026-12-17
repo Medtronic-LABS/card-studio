@@ -33,6 +33,7 @@ DB = HERE / "mlflow.db"
 ARTIFACTS = HERE / "mlruns"
 VENV_PY = HERE / ".venv-mlflow" / "bin" / "python"
 HOST = "127.0.0.1"
+PREFIX = "/mlflow"                                                                  # served under this path so Studio can proxy it on its own origin (and embed it)
 PORT = 8790                                                                         # 5000 is taken by AirPlay on macOS; Studio is 8770, Label Studio 8780
 EXP_RUNS = "card-studio training runs"
 EXP_RECORDS = "card-studio experiment records"
@@ -47,7 +48,7 @@ def tracking_uri():
 
 
 def url(port=PORT):
-    return f"http://{HOST}:{port}"
+    return f"http://{HOST}:{port}{PREFIX}/"
 
 
 def _load(p):
@@ -170,7 +171,7 @@ def is_running(port=PORT):
     """True when an MLflow server answers on the port (its /health says OK), not merely when something listens there."""
     import urllib.request
     try:
-        with urllib.request.urlopen(f"{url(port)}/health", timeout=0.8) as r: return r.status == 200 and r.read(8).strip().upper().startswith(b"OK")
+        with urllib.request.urlopen(f"{url(port)}health", timeout=0.8) as r: return r.status == 200 and r.read(8).strip().upper().startswith(b"OK")
     except Exception: return False
 
 
@@ -202,7 +203,7 @@ def start_ui(port=PORT):
     py = _python()
     if py is None: raise RuntimeError("MLflow is not installed: " + status(port)["install"])
     ARTIFACTS.mkdir(exist_ok=True); env = {**os.environ, "MLFLOW_DISABLE_AGENT_HINT": "1"}
-    subprocess.Popen([py, "-m", "mlflow", "server", "--host", HOST, "--port", str(port), "--backend-store-uri", tracking_uri(), "--default-artifact-root", ARTIFACTS.as_uri()],
+    subprocess.Popen([py, "-m", "mlflow", "server", "--host", HOST, "--port", str(port), "--static-prefix", PREFIX, "--backend-store-uri", tracking_uri(), "--default-artifact-root", ARTIFACTS.as_uri()],
                      stdout=open(HERE / "mlflow.log", "ab"), stderr=subprocess.STDOUT, env=env, cwd=str(HERE), start_new_session=True)
     for _ in range(60):
         if is_running(port): break

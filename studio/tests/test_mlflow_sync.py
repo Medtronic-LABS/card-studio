@@ -81,5 +81,21 @@ class Helpers(unittest.TestCase):
         self.assertEqual(set(s), {"available", "running", "url", "store", "install"}); self.assertFalse(s["running"]); self.assertTrue(s["url"].startswith("http://127.0.0.1:"))
 
 
+class ProxyGuard(unittest.TestCase):
+    """/mlflow/ is proxied by Studio: same Host and same-origin rules as the rest of Studio, without the X-Card-Studio header."""
+    def setUp(self):
+        import server; self.check = server.mlflow_problem
+
+    def test_allows_studio_page_and_embedded_ui(self):
+        self.assertIsNone(self.check("GET", {"Host": "127.0.0.1:8770", "Sec-Fetch-Site": "same-origin"}, 8770))
+        self.assertIsNone(self.check("POST", {"Host": "127.0.0.1:8770", "Origin": "http://127.0.0.1:8770", "Content-Length": "10"}, 8770))
+
+    def test_refuses_other_sites(self):
+        self.assertEqual(self.check("GET", {"Host": "evil.example:8770"}, 8770)[0], 421)
+        self.assertEqual(self.check("GET", {"Host": "127.0.0.1:8770", "Sec-Fetch-Site": "cross-site"}, 8770)[0], 403)
+        self.assertEqual(self.check("POST", {"Host": "127.0.0.1:8770", "Origin": "http://evil.example"}, 8770)[0], 403)
+        self.assertEqual(self.check("DELETE", {"Host": "127.0.0.1:8770", "Origin": "http://localhost:9999"}, 8770)[0], 403)
+
+
 if __name__ == "__main__":
     unittest.main()
