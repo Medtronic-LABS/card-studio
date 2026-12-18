@@ -49,3 +49,5 @@ __pycache__/
 # Local secrets: never commit (tools/leakcheck.py allows no .env* file in the repo).
 .env
 .env.*
+/studio/.venv-mlflow
+/studio/mlruns
