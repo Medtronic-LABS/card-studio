@@ -9,6 +9,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy opencv-python-headless onnxruntime pillow pypdfium2 jsonschema
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu   # CPU build: the htr and export tests need torch
       - run: python tools/leakcheck.py .
       - run: CARDPACK_SYNTHETIC=1 python cardpack/test_cardpack.py
       - run: python cardpack/test_grammar.py

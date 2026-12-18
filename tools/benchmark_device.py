@@ -24,7 +24,9 @@ def refuse_patient_paths(path):
     """Raises ValueError if `path` looks like it is under a patient-data directory (cards/, work/, imports/) rather than a
     synthetic/exported one. Not a full guarantee (a caller could rename a crop into some other folder), but it catches the
     straightforward mistake of pointing this at a real card's cells."""
-    parts = set(Path(path).resolve().parts)
+    p = Path(path).resolve()
+    try: parts = set(p.relative_to(ROOT).parts)      # inside the repo: judge only the repo-relative part (a CI checkout sits under .../work/...)
+    except ValueError: parts = set(p.parts)
     bad = parts & DENY_PATH_PARTS
     if bad: raise ValueError(f"{path}: looks like it is under a patient-data directory ({', '.join(sorted(bad))}); benchmark synthetic lines only")
 
@@ -51,7 +53,8 @@ def parse_adb_devices(output):
 
 
 def list_devices():
-    r = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=30)
+    try: r = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=30)
+    except FileNotFoundError: return []              # adb not installed: no device can be attached
     return parse_adb_devices(r.stdout)
 
 
