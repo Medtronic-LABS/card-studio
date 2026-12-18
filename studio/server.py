@@ -458,7 +458,8 @@ class H(BaseHTTPRequestHandler):
         data = None if r.getheader("Content-Length") else r.read()
         self.send_response(r.status)
         for k, v in r.getheaders():
-            if k.lower() not in HOP: self.send_header(k, v)
+            if k.lower() in HOP or any(ch in k + v for ch in "\r\n"): continue    # never pass a CR/LF through: no response splitting
+            self.send_header(k, v)
         self.send_header("Content-Length", r.getheader("Content-Length") or str(len(data))); self.end_headers()
         if data is not None: self.wfile.write(data)
         else:

@@ -22,6 +22,7 @@ _Aggregate numbers from the author's own labeled data, updated 2026-11-13. Held-
 | Calibration error (ECE) | 38.5 points |
 | Under the app's flag rule | 52% auto-accepted at 39% accuracy; silent errors 31.7% of cells |
 
+
 ## Components
 
 | Component | Path | Stack | Role |
@@ -112,23 +113,81 @@ The **Experiment tracking** tab starts MLflow, logs new runs in the background a
 
 Outside records (`mlflow_record.json`) take `name`, `run_name`, `description`, `experiment`, `experiment_description`, `params`, `metrics`, `curves`, `config`, `artifacts`, `checkpoints`, `system`, `traces`, `model`, `register_as`.
 
-## Setup and tests
+## Setup
+
+Studio runs on macOS, Linux or Windows with Python 3.12 (CI uses 3.12 on Ubuntu). Everything binds to `127.0.0.1`; nothing needs a cloud account.
+
+### 1. Clone and create a virtualenv
 
 ```sh
-pip install numpy opencv-python onnxruntime pillow pypdfium2 jsonschema    # Studio
-pip install torch                                                          # training
-python -m venv studio/.venv-tflite && studio/.venv-tflite/bin/pip install tensorflow onnx onnxruntime numpy   # TFLite reader only
-python studio/server.py [--port 8770]
+git clone https://github.com/Medtronic-LABS/card-studio && cd card-studio
+python3.12 -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -r requirements.txt                          # Studio and card-pack tools
 ```
 
+### 2. Optional extras (install only what you use)
+
+| For | Install |
+|---|---|
+| Training, pretraining, export bench, the `htr` tests | `pip install torch` (Apple GPU: set `CARDSTUDIO_DEVICE=mps`) |
+| Experiment tracking tab | `python3 -m venv studio/.venv-mlflow && studio/.venv-mlflow/bin/pip install mlflow psutil onnx onnxruntime` |
+| TFLite reader in packs | `python3 -m venv studio/.venv-tflite && studio/.venv-tflite/bin/pip install tensorflow onnx onnxruntime numpy` |
+| Shared labelling | `python3 -m venv studio/.venv-labelstudio && studio/.venv-labelstudio/bin/pip install label-studio`, then `python studio/labelstudio.py start` |
+| Phone benchmark | Android platform tools (`adb`) on `PATH` and a phone with USB debugging |
+
+MLflow, TFLite and Label Studio each live in their own virtualenv so Studio and the trainer never import them.
+
+### 3. Start Studio
+
 ```sh
+python studio/server.py              # http://127.0.0.1:8770  (--port to change)
+```
+
+| Address | What |
+|---|---|
+| `http://127.0.0.1:8770` | Studio |
+| `http://127.0.0.1:8770/api/docs` | Swagger UI for the API |
+| `http://127.0.0.1:8770/mlflow/` | MLflow through Studio's proxy (MLflow itself on port 8790) |
+| `http://127.0.0.1:8780` | Label Studio, when started |
+
+Studio starts empty on a fresh clone. Work through **Cards** in order: template, grid, scans; then label, train and export a pack (see [Adding a new card](#adding-a-new-card)). A synthetic pack for tests is in `cardpack/synthetic.py`.
+
+### 4. Your data stays local
+
+Everything Studio creates lives in gitignored folders: `data/`, `work/`, `studio/{runs,uploads,templates,cards,datasets,pretrained,experiments,...}`, `cardpack/out/`, and every image, PDF, CSV, notebook, weight and pack file. Never force-add them. Training digit data goes in `data/digits.csv` (columns `path,label,source,split`, paths relative to `data/`).
+
+### 5. Settings (environment variables)
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CARDSTUDIO_DEVICE` | `cpu` | torch device for training; `mps` trains on the Apple GPU (other devices are passed to torch untested) |
+| `CARDSTUDIO_FOLD_WORKERS` | `5` | parallel cross-validation folds; use `1` for a large network on the GPU |
+| `CARDSTUDIO_NUMERAL_POOL` | `bangla` | synthetic digit pool: `bangla`, `latin` (MNIST) or `digits` (`data/digits.csv`) |
+| `CARDSTUDIO_DIGIT_SOURCES` | `mnist,bangladigit-20k,numtadb` | sources read from `data/digits.csv` by the `digits` pool |
+| `CARDSTUDIO_MLFLOW` | on | `0` stops logging training runs to MLflow |
+| `CARDSTUDIO_STUDIO_DIR` | `studio/` | studio folder whose runs and experiments MLflow logs |
+| `CARDPACK_SYNTHETIC` | unset | `1` makes the pack tests use the synthetic pack |
+
+Secrets go in a local `.env` (gitignored; the leak check refuses any `.env*` file).
+
+### 6. Tests (the same steps as CI)
+
+```sh
+python tools/leakcheck.py .                             # nothing patient-like or secret in the tree
 CARDPACK_SYNTHETIC=1 python cardpack/test_cardpack.py   # pack format
+python cardpack/test_grammar.py                         # field grammar decoding
 python -m unittest discover -s studio/tests             # backend
-python -m unittest discover -s tools                    # leak check
-python tools/leakcheck.py .                             # nothing patient-like in the tree
+python -m unittest discover -s tools -p "test_*.py"     # tools, leak check
 ```
 
-Studio starts empty on a fresh clone. A synthetic pack for tests is in `cardpack/synthetic.py`.
+Run `python tools/leakcheck.py .` before every commit; it checks the whole tree, including untracked files, so run it on a clean clone or a worktree. Tests that need `torch`, `adb` or `htr/data` fail where those are missing (CI has none of them, see [Limits](#limits)).
+
+### 7. Troubleshooting
+
+- **Port 5000 busy on macOS:** AirPlay uses it, which is why MLflow runs on 8790.
+- **"MLflow is not running" on `/mlflow/`:** open the Experiment tracking tab or run `python studio/mlflow_sync.py ui`.
+- **`No module named 'htr.data'` on a fresh clone:** `.gitignore` has `data/`, which also matches `htr/data/`; copy that package from a working checkout.
+- **Leak check flags an absolute home path:** use paths relative to the file (`Path(__file__).resolve().parent`) or a command-line argument.
 
 ## Command line
 

@@ -8,9 +8,10 @@ import hashlib
 import json
 import sys
 import zipfile
+from pathlib import Path
 
 DST = sys.argv[1]
-SRC = sys.argv[2] if len(sys.argv) > 2 else '/Users/adityanbhatt/Documents/ocr/card-studio/cardpack/out/anc_brac_v4.cardpack'
+SRC = sys.argv[2] if len(sys.argv) > 2 else str(Path(__file__).resolve().parent / 'out' / 'anc_brac_v4.cardpack')
 VERSION = int(sys.argv[3]) if len(sys.argv) > 3 else 10
 NAME = sys.argv[4] if len(sys.argv) > 4 else 'ANC card (EXPERIMENTAL: anc_brac v4 weights, 13 pages)'
 NAMES = ['visit_date', 'gestational_month', 'weight_kg', 'height_cm', 'temp_f', 'pulse', 'bp', 'fundal_height_cm', 'fetal_movement', 'edema',
