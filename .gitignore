@@ -1,6 +1,7 @@
 # Patient data and anything derived from it: never commit. This protects your own data if you run Studio here.
 work/
-data/
+# Top-level dataset root only: htr/data/ is code and is tracked.
+/data/
 studio/runs/
 htr/train/runs/
 studio/uploads/
