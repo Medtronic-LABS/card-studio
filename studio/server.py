@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "cardpack"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # the card-studio root, for `import htr`
 import cardpack as cp
 from detect import detect_layout, load_normalized, match_score
-import gridconv, corrections, history, deskew, cleanup, mlstats, analysis, experiments, provenance, cards, scans, labeling, labelstudio, tflite_export, suggest, datasize, labruns, pretrained, external, extreader, testset, seedexp, datachecks, datasets, settings as train_settings
+import gridconv, corrections, history, deskew, cleanup, mlstats, analysis, experiments, provenance, cards, scans, labeling, labelstudio, tflite_export, suggest, datasize, labruns, pretrained, external, extreader, testset, seedexp, datachecks, datasets, mlflow_sync, settings as train_settings
 from urllib.parse import parse_qs, urlparse
 
 HERE = Path(__file__).resolve().parent
@@ -43,6 +43,23 @@ def request_problem(method, headers, port):
         if n < 0 or n > MAX_BODY:
             return 413, f"body too large (limit {MAX_BODY // 2**20} MB)"
     return None
+
+
+def mlflow_problem(method, headers, port):
+    """The guard for /mlflow/ (the proxied MLflow UI): the same Host and same-origin checks as the rest of Studio, without the
+    X-Card-Studio header, which MLflow's own pages cannot send. None or (status, message)."""
+    ok_host = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    if headers.get("Host", "") not in ok_host: return 421, "bad Host header (DNS rebinding guard)"
+    if headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"): return 403, "cross-site request refused"
+    origin = headers.get("Origin")
+    if method != "GET" and origin is not None and origin not in {f"http://{h}" for h in ok_host}: return 403, "cross-origin request refused"
+    try: n = int(headers.get("Content-Length", "0"))
+    except ValueError: return 400, "bad Content-Length"
+    if n < 0 or n > MAX_BODY: return 413, f"body too large (limit {MAX_BODY // 2**20} MB)"
+    return None
+
+
+HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length"}
 
 
 def purge_uploads(ttl=UPLOAD_TTL, now=None):
@@ -425,7 +442,47 @@ class H(BaseHTTPRequestHandler):
             self._err(*bad); return True
         return False
 
+    def _mlflow(self, method):
+        """Forward /mlflow/... to the local MLflow server (studio/mlflow_sync.py, 127.0.0.1 only), so its UI is on Studio's own origin
+        and can be shown inside Studio. Bodies are streamed back as they arrive."""
+        import http.client
+        bad = mlflow_problem(method, self.headers, self.server.server_address[1])
+        if bad: return self._err(*bad)
+        n = int(self.headers.get("Content-Length", 0) or 0); body = self.rfile.read(n) if n else None
+        hdr = {k: v for k, v in self.headers.items() if k.lower() not in HOP}; hdr["Host"] = f"{mlflow_sync.HOST}:{mlflow_sync.PORT}"
+        hdr.pop("Origin", None); hdr.pop("Referer", None)                       # checked above; MLflow sees a same-origin request
+        try:
+            c = http.client.HTTPConnection(mlflow_sync.HOST, mlflow_sync.PORT, timeout=300); c.request(method, self.path, body=body, headers=hdr); r = c.getresponse()
+        except OSError:
+            return self._send(503, b"<!doctype html><meta charset=utf-8><body style='font:14px system-ui;padding:24px'>MLflow is not running. Open the Experiment tracking tab in Studio to start it, or run <code>python studio/mlflow_sync.py ui</code>.</body>", "text/html; charset=utf-8")
+        data = None if r.getheader("Content-Length") else r.read()
+        self.send_response(r.status)
+        for k, v in r.getheaders():
+            if k.lower() in HOP or any(ch in k + v for ch in "\r\n"): continue    # never pass a CR/LF through: no response splitting
+            self.send_header(k, v)
+        self.send_header("Content-Length", r.getheader("Content-Length") or str(len(data))); self.end_headers()
+        if data is not None: self.wfile.write(data)
+        else:
+            while True:
+                chunk = r.read(65536)
+                if not chunk: break
+                self.wfile.write(chunk)
+        c.close()
+
+    def do_PUT(self):
+        if self.path.startswith("/mlflow/"): return self._mlflow("PUT")
+        return self._err(405, "method not allowed")
+
+    def do_PATCH(self):
+        if self.path.startswith("/mlflow/"): return self._mlflow("PATCH")
+        return self._err(405, "method not allowed")
+
+    def do_DELETE(self):
+        if self.path.startswith("/mlflow/"): return self._mlflow("DELETE")
+        return self._err(405, "method not allowed")
+
     def do_GET(self):
+        if self.path == "/mlflow" or self.path.startswith("/mlflow/"): return self._mlflow("GET")
         if self._guard("GET"): return
         p = self.path.split("?")[0]
         if p == "/": return self._send(200, (HERE / "static" / "index.html").read_bytes(), "text/html; charset=utf-8")
@@ -488,6 +545,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, experiments.load(p.rsplit("/", 1)[1]))
             except KeyError as e: return self._err(404, str(e).strip("'\""))
             except ValueError as e: return self._err(400, str(e))
+        if p == "/api/mlflow": return self._send(200, mlflow_sync.status())
         if p == "/api/cards": return self._send(200, cards.list_cards())
         if p == "/api/jobs": return self._send(200, labruns.jobs())
         if p == "/api/pretrained": return self._send(200, pretrained.list_all())
@@ -630,6 +688,7 @@ class H(BaseHTTPRequestHandler):
         self._err(404, "not found")
 
     def do_POST(self):
+        if self.path.startswith("/mlflow/"): return self._mlflow("POST")
         if self._guard("POST"): return
         n = int(self.headers.get("Content-Length", 0)); body = self.rfile.read(n)
         try:
@@ -638,6 +697,10 @@ class H(BaseHTTPRequestHandler):
             if self.path == "/api/train/start": return self._send(200, start_training(json.loads(body or b"{}")))
             if self.path == "/api/train/settings/check": return self._send(200, check_settings(json.loads(body or b"{}")))
             if self.path == "/api/train/stop": return self._send(200, stop_training())
+            if self.path == "/api/mlflow/open":                     # log new runs in the background, start the UI (127.0.0.1) if it is down, -> its address
+                try: mlflow_sync.sync_background(); return self._send(200, mlflow_sync.start_ui())
+                except RuntimeError as e: return self._err(503, str(e))
+            if self.path == "/api/mlflow/sync": mlflow_sync.sync_background(); return self._send(200, {"started": True})
             if self.path == "/api/train/pause": return self._send(200, pause_training())
             if self.path == "/api/train/unpause": return self._send(200, unpause_training())
             if self.path == "/api/train/resume": return self._send(200, resume_training(json.loads(body or b"{}")))

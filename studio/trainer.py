@@ -125,6 +125,7 @@ def train_fixed(pre, rows, epochs, seed=0, cfg=CFG, arch=None, ck=None):
     cfg = cfg if isinstance(cfg, dict) else T.resolve_cfg(cfg)
     model = T.new_model(arch)
     if pre is not None: model.load_state_dict(pre)
+    model.to(T.DEVICE)          # CARDSTUDIO_DEVICE=mps trains on the Apple GPU; train_epoch moves each batch there
     dl, opt, sch = T.training_setup(model, rows, cfg, seed, epochs, mode="min"); ctc = nn.CTCLoss(blank=C.BLANK_IDX, zero_infinity=True)      # no validation pages here: a plateau schedule watches the training loss
     plateau = cfg.get("schedule", "none") == "plateau"; cp = T.Checkpointer(ck) if ck else None; hist, start = [], 1
     st = cp.load_last() if cp else None
@@ -143,6 +144,7 @@ def train_fixed(pre, rows, epochs, seed=0, cfg=CFG, arch=None, ck=None):
             else:
                 cp.wait_if_paused(lambda: cp.save_last(full()))
                 if cp.stop_requested(): cp.save_last(full()); return None
+    model.to("cpu")
     return model
 
 
@@ -244,7 +246,7 @@ def main():
             else: todo.append(f)
         status("cv", f"{len(rows)} labeled cells, {len(pages)} pages; {len(bests)} of {K} folds done", cv_done=len(bests))
         if todo:
-            with Pool(min(K, 5)) as pool:
+            with Pool(min(K, int(os.environ.get("CARDSTUDIO_FOLD_WORKERS", 5)))) as pool:          # 1 for a large network on the GPU (one copy in memory at a time)
                 pending = {f: pool.apply_async(cv_job, ((f, folds, str(merged), a.card, a.max_epochs, gspec, str(weights) if weights else None, cfg, arch, a.seed, ck, val_pages),)) for f in todo}
                 while pending:
                     for f, r in list(pending.items()):
@@ -349,5 +351,27 @@ def main():
         raise
 
 
+def _log_to_mlflow():
+    """When MLflow is set up (studio/mlflow_sync.py), log the run that just ended, in its own process. Never fails the run. CARDSTUDIO_MLFLOW=0 turns it off."""
+    if os.environ.get("CARDSTUDIO_MLFLOW", "1") == "0": return
+    try:
+        import mlflow_sync
+        args = [x for x in sys.argv[1:] if not x.startswith("-")]
+        if args and mlflow_sync.available() and (mlflow_sync.RUNS / Path(args[0]).name).is_dir(): mlflow_sync.sync_background(Path(args[0]).name)
+    except Exception: pass
+
+
+def _sysmon():
+    """Machine samples for the run (studio/sysmon.py) into RUN_DIR/system.json; a no-op context when psutil is missing."""
+    import contextlib
+    args = [x for x in sys.argv[1:] if not x.startswith("-")]
+    try:
+        import sysmon
+        return sysmon.SysMon(Path(args[0]) / "system.json") if args else contextlib.nullcontext()
+    except Exception: return contextlib.nullcontext()
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        with _sysmon(): main()
+    finally: _log_to_mlflow()

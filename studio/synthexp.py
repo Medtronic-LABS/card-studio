@@ -17,7 +17,7 @@ all of the card's scans, including the pages a fold tests on; that blank card co
     python synthexp.py report
     python synthexp.py pretrain --out WEIGHTS.pt [--images 30000] [--epochs 4]    only the pretraining, with the generator as it is now (for constrained.py)
 """
-import argparse, json, random, sys, time, traceback
+import argparse, json, os, random, sys, time, traceback
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -30,7 +30,7 @@ import capacity as K
 import cards, subcells, synthgen as G
 
 OUT = K.OUT / "v2"
-BG_CARDS = ("anc", "epi_scan", "ncd_scan")
+BG_CARDS = ("anc_brac", "ncd_brac")      # the cards present in studio/cards/ (the older names anc / epi_scan / ncd_scan no longer exist)
 
 
 def register_masks():
@@ -65,6 +65,7 @@ def pretrain(path, n_images, epochs, log=print, arch=None):
     if arch is None: model = K.make("base")
     else:
         import htr; model = htr.build(arch, len(C.CLASSES))
+    dev = os.environ.get("CARDSTUDIO_DEVICE", "cpu"); model.to(dev)          # "mps": Apple GPU; masks and CTC stay on the CPU
     ctc = nn.CTCLoss(blank=C.BLANK_IDX, zero_infinity=True)
     opt = torch.optim.Adam(model.parameters(), lr=K.PRE_LR); idx = list(range(len(Y))); step = 0
     for ep in range(1, epochs + 1):
@@ -73,12 +74,12 @@ def pretrain(path, n_images, epochs, log=print, arch=None):
             b = idx[i:i + K.PRE_BATCH]
             for g in opt.param_groups: g["lr"] = K.PRE_LR * min(1.0, (step + 1) / K.WARMUP)
             x = torch.from_numpy(C.to_input(X[b]).astype(np.float32)).unsqueeze(1); tg = torch.cat([torch.tensor(Y[j]) for j in b]); tlen = torch.tensor([len(Y[j]) for j in b])
-            lg = model(x).clone()
+            lg = model(x.to(dev)).cpu().clone()
             for k, j in enumerate(b): lg[:, k, ~C.mask_t(M[j])] = -1e9
             lp = F.log_softmax(lg, -1); loss = ctc(lp, tg, torch.full((len(b),), lp.size(0), dtype=torch.long), tlen)
             opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(model.parameters(), K.CLIP); opt.step(); tl += loss.item(); nb += 1; step += 1
         log(f"  pretrain v2 epoch {ep}/{epochs} loss {tl / nb:.4f} {time.time() - t0:.0f}s")
-    torch.save(model.state_dict(), path)
+    torch.save({k: v.cpu() for k, v in model.state_dict().items()}, path)
 
 
 def run(n_images, epochs, quick=False):

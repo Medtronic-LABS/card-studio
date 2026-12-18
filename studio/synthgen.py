@@ -36,14 +36,59 @@ class Pool:
         self.name, self.by_digit = name, by_digit
 
 
-def load_pool(name="bangla"):
-    if name != "bangla": raise ValueError(f"no digit pool for {name!r} wired in yet")
-    X = np.load(NUMTA / "numtaX_train.npy", allow_pickle=False); Y = np.load(NUMTA / "numtaY_train.npy", allow_pickle=False).argmax(1)
-    imgs = (255 - np.clip(X.astype(np.int32) * 13, 0, 255)).astype(np.uint8); by = {d: [] for d in range(10)}
-    for im, y in zip(imgs, Y):
+LATIN = ROOT / "data" / "latin_numerals"
+POOLS = ("bangla", "latin", "mixed", "digits")
+DATA = ROOT / "data"
+
+
+def _tight(imgs, labels, by):
+    for im, y in zip(imgs, labels):
         ys, xs = np.where(im < 200)
         if len(ys) < 8: continue
         by[int(y)].append(np.ascontiguousarray(im[ys.min():ys.max() + 1, xs.min():xs.max() + 1]))      # tight to the digit: its own width, no square of white around it
+
+
+def _clean(im):
+    """Dark ink on a white page, whatever the source: white-on-black images are flipped, and the paper (a grey scan, a tinted photo) is stretched to white."""
+    if im.mean() < 127: im = 255 - im
+    lo, hi = np.percentile(im, 1), np.percentile(im, 90)
+    if hi - lo < 20: return im                                  # almost no ink or contrast: leave it, _tight drops it
+    return np.clip((im.astype(np.float32) - lo) * 255.0 / (hi - lo), 0, 255).astype(np.uint8)
+
+
+def _csv_pool(by, cap=5000):
+    """The pool from data/digits.csv: every source listed in CARDSTUDIO_DIGIT_SOURCES (default mnist, bangladigit-20k and numtadb), at most `cap`
+    images per digit per source, split `train` only. Images are made dark-on-white whichever way the source stores them."""
+    import csv, os
+    src = set(os.environ.get("CARDSTUDIO_DIGIT_SOURCES", "mnist,bangladigit-20k,numtadb").split(","))
+    n = {}
+    with open(DATA / "digits.csv", newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            if r["source"] not in src or r["split"] != "train": continue
+            k = (r["source"], r["label"])
+            if n.get(k, 0) >= cap: continue
+            im = cv2.imread(str(DATA / r["path"]), cv2.IMREAD_GRAYSCALE)
+            if im is None: continue
+            im = _clean(im)
+            _tight([im], [int(r["label"])], by); n[k] = n.get(k, 0) + 1
+    if not any(by.values()): raise ValueError("data/digits.csv has no usable rows for the chosen sources")
+    return Pool("digits", by)
+
+
+def load_pool(name=None):
+    """`bangla` (NumtaDB), `latin` (MNIST: Western digits, the other script written on the cards) or `mixed` (both, per digit). `name` None: the
+    CARDSTUDIO_NUMERAL_POOL environment variable, else `bangla`, so callers that pass nothing keep their behaviour."""
+    import os
+    name = name or os.environ.get("CARDSTUDIO_NUMERAL_POOL", "bangla")
+    if name not in POOLS: raise ValueError(f"no digit pool for {name!r}; choose from {POOLS}")
+    by = {d: [] for d in range(10)}
+    if name == "digits": return _csv_pool(by)
+    if name in ("bangla", "mixed"):
+        X = np.load(NUMTA / "numtaX_train.npy", allow_pickle=False); Y = np.load(NUMTA / "numtaY_train.npy", allow_pickle=False).argmax(1)
+        _tight((255 - np.clip(X.astype(np.int32) * 13, 0, 255)).astype(np.uint8), Y, by)
+    if name in ("latin", "mixed"):
+        X = np.load(LATIN / "mnistX_train.npy", allow_pickle=False); Y = np.load(LATIN / "mnistY_train.npy", allow_pickle=False)
+        _tight(255 - X, Y, by)                                                                             # MNIST is white strokes on black: flip to dark on white
     return Pool(name, by)
 
 

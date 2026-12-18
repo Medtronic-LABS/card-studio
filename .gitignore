@@ -17,6 +17,10 @@ studio/labelstudio.json
 studio/labelstudio-data/
 studio/imports/
 studio/experiments/
+studio/mlflow.db
+studio/mlruns/
+studio/mlflow.log
+studio/.venv-mlflow/
 cardpack/out/
 .dist/
 *.cardpack
@@ -41,3 +45,9 @@ cardpack/out/
 !docs/screenshots/*.png
 __pycache__/
 .DS_Store
+
+# Local secrets: never commit (tools/leakcheck.py allows no .env* file in the repo).
+.env
+.env.*
+/studio/.venv-mlflow
+/studio/mlruns

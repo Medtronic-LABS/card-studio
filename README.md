@@ -1,10 +1,10 @@
 # Card Studio
 
-A local-first platform for reading **handwritten health cards**: teach it a card, measure how well it reads each field on pages it has not seen, and ship the result to a phone as a self-contained **card pack**.
+A local tool for building OCR models that read handwritten health cards: register a card layout, label its cells, train readers on different architectures, measure per-field accuracy on unseen pages, and export the model to the phone app (`uhis_lf_mobile`) as an offline **card pack**. It is card-agnostic, so other programmes can add their own cards and data.
 
-Everything runs on one machine and binds to `127.0.0.1` only. There are no cloud OCR or LLM calls, and photos are never uploaded.
+One process on one machine: a web UI, a JSON API and the Python training and export pipeline. Everything binds to `127.0.0.1`. There are no cloud OCR or LLM calls, and no image leaves the machine.
 
-> **Privacy.** This repository contains **code and documentation only**. The system was built on real patient records, which are never committed: no scans, crops, labels, trained weights, packs, notebooks (their saved outputs hold card images), or PDFs. `tools/leakcheck.py` enforces that with an allowlist before every commit, and the `.gitignore` keeps your own data out if you run this on yours. The screenshots below show aggregate metrics only and are captured in a mode that never renders card images.
+> **Privacy.** This repository holds **code and documentation only**. The system was built on real patient records, which are never committed: no scans, crops, labels, trained weights, packs, notebooks or PDFs. `tools/leakcheck.py` enforces this with an allowlist, and `.gitignore` keeps local data out.
 
 ## Status
 
@@ -23,120 +23,212 @@ _Aggregate numbers from the author's own labeled data, updated 2026-11-13. Held-
 | Under the app's flag rule | 52% auto-accepted at 39% accuracy; silent errors 31.7% of cells |
 
 
-## Screenshots
+## Components
 
-**Dashboard: model registry, getting started, activity, needs attention, field readiness**
+| Component | Path | Stack | Role |
+|---|---|---|---|
+| Web UI | `studio/static/` | vanilla JS (one file per tab), [Tabler](https://tabler.io) CSS vendored, no build step | cards, layouts, scans, labelling, review, training, model quality, playground, experiment tracking |
+| API server | `studio/server.py` | stdlib `http.server` (threaded), JSON, 101 routes, OpenAPI at `/openapi.json` | every UI action; usable by other tools |
+| Card and scan pipeline | `studio/detect.py`, `scans.py`, `gridconv.py`, `deskew.py`, `cleanup.py`, `subcells.py` | OpenCV, NumPy | layout detection, template matching (SIFT + RANSAC), deskew, grid cutting, line removal, ink gate, two-line cell splitting |
+| Trainer | `studio/trainer.py`, `work_phaseA/` | PyTorch (CPU or Apple `mps`) | synthetic pretraining, fine-tuning, cross-validation or fixed split, per-field ship gate, pack export |
+| HTR engine | `htr/` | PyTorch, pure-Python spec layer | architecture catalog and presets, Bengali text and vocabulary, dataset pipeline, training loop, mobile export (ONNX, INT8 PTQ/QAT, TFLite backends) |
+| Card pack | `cardpack/` | zip + JSON Schema | build, read and validate `.cardpack` files ([`CARDPACK.md`](cardpack/CARDPACK.md)) |
+| Experiment tracking | `studio/mlflow_sync.py`, `studio/sysmon.py` | MLflow 3 in its own venv | runs, metrics, curves, system metrics, traces, checkpoints, ONNX models, registry |
+| Tools | `tools/` | Python | leak check, OpenAPI generator, README generator, publish, on-device benchmark |
 
-![dashboard](docs/screenshots/dashboard.png)
+## Pipelines
 
-**Model quality: per-field errors, calibration, risk-coverage, confusions, flag-policy tuner, provenance**
+Reading a card (same steps in Studio and in the phone app):
 
-![model-quality](docs/screenshots/model-quality.png)
+```
+photo ─► normalize ─► match template (SIFT + RANSAC, inlier floor) ─► warp to template space ─► cut cells from grid.json
+      ─► line removal + ink gate (empty cells skipped) ─► [two-line layouts: split into 2 pieces]
+      ─► reader (CRNN, ONNX) ─► field-masked CTC decode ─► grammar / range decode ─► value + confidence ─► flagged if below threshold
+```
 
-**History: training runs, paired comparison, experiment records**
+Building a reader:
 
-![history](docs/screenshots/history.png)
+```
+blank card + grid ─► synthetic cells (public digit sets drawn on real empty cells, grammars, layouts, photo damage) ─► pretrain
+labelled cells ─► fine-tune per fold ─► held-out reads ─► per-field Wilson interval ─► ship / needs-review ─► final reader on all pages ─► .cardpack
+```
 
-**Train and ship: held-out gate per field**
+## Reader
 
-![train-and-ship](docs/screenshots/train-and-ship.png)
+- **Input:** grey cell resized to height 48, padded to width 192, scaled to [-1, 1]. **Output:** CTC logits `[T=48, B, 129]` over a fixed class list (`model_meta.json`, hash-checked by packs).
+- **Decoding:** greedy CTC with a per-field character mask (`number`, `date`, `bp`, `mark`, `text`). Confidence is the minimum masked softmax over emitted characters. Optional grammar decoding (`studio/constrained.py`, `cardpack/grammar.py`) scores every valid string of the field (date formats, `sys/dia` with systolic above diastolic, ranged integers and one-decimal values) by CTC likelihood.
+- **Two-line cells** (`subcells.py`): a date stacked over its year or a BP either side of a printed diagonal is split into two pieces, each read as one line, then joined.
+- **Architectures** (`htr/presets.py`, editable as JSON or a custom module in `htr/custom/`):
 
-**Photo clean-up lab (empty state)**
-
-![clean-up-lab](docs/screenshots/clean-up-lab.png)
-
-**Label and import corrected labels**
-
-![label](docs/screenshots/label.png)
-
-
-## What is in it
-
-| Piece | What it does |
+| Preset | Body |
 |---|---|
-| **Card Studio** (`studio/`) | A local web app: upload and identify a card, detect and edit its layout, add filled scans (each is matched to its template, straightened and cut into cells), label cells, review and approve labels, train and gate a reader, compare runs, inspect model quality, and try photo clean-up options. Stdlib `http.server`, OpenCV, no framework. UI: [Tabler](https://tabler.io) (MIT), vendored, no CDN. Sidebar grouped into Data / Model / Tools; JS split into one file per tab under `studio/static/js/`. |
-| **Bengali HTR engine** (`htr/`) | The architecture lab behind the Train & Ship/Architecture tabs: a layer catalog (conv2d/dwsep/rnn/transformer/custom-Python blocks), legacy-spec-compatible + schema-2 + custom-module architectures (crnn, crnn-tiny/base/large, cnn-transformer, svtr-tiny, mobilenetv3-small, vgg7-bigru, or your own under `htr/custom/`), text/vocabulary/eval metrics for Bengali grapheme clusters, a dataset pipeline (manifest/splits/preprocess/augment/synth/public-dataset importers), training loop, and mobile export (ONNX, INT8 PTQ/QAT, a legacy TFLite rebuild backend, pluggable ai-edge-torch/onnx2tf backends). Pure-Python modules need no torch. |
-| **Card pack format** (`cardpack/`) | One zip holding everything a phone needs to recognise and read one card type: template, grid, field rules, reader model (ONNX, and the same weights as TensorFlow Lite), preprocessing. Versioned, hashed, validated. See [`cardpack/CARDPACK.md`](cardpack/CARDPACK.md). |
-| **Training recipe** (`work_phaseA/`) | CRNN + CTC reader (about 538k parameters), page-level splits, field-masked decoding, Wilson intervals. |
-| **Tools** (`tools/`) | The leak check, screenshot capture, README generator, publish script, and `benchmark_device.py` (pushes a `.tflite` reader to a real phone over adb and times it). |
+| `crnn` | shipped default: 4 conv + BN blocks, 1-layer BiLSTM 128, about 0.54M parameters |
+| `crnn-tiny`, `crnn-base`, `crnn-large` | depthwise-separable CRNNs, small to large |
+| `big-crnn` | 64-128-256-256 conv, 2-layer BiLSTM 288, about 4.3M parameters |
+| `attn` | same convs, 4-layer Transformer encoder, about 5.1M |
+| `cnn-transformer`, `svtr-tiny`, `mobilenetv3-small`, `vgg7-bigru` | alternative backbones and sequence models |
 
-Studio tabs, grouped in the sidebar - **Data**: **Dashboard** (model registry, getting started, activity, what needs attention, field readiness) and **Cards** (put data in: new template, Layouts and grid, Filled scans), **Label** (set each field's kind, then type what each cut cell says, one cell at a time from the keyboard, with a trained reader's suggestion to confirm or correct once the card has one; optionally send the cells to a local [Label Studio](https://labelstud.io) and pull its labels back; import corrected labels), **Review** (approve, reject or flag a labeled cell before it can train on; a rejected one never trains; a suggested reason - AI disagreement, a grammar check, a lazily-confirmed low-confidence suggestion, a length outlier - flags one for attention). **Model**: **Train & Ship** (choose the starting weights, held-out gate per field, what each field still needs to pass, a measured learning curve), **Architecture** (pick a preset, build a schema-2 layer list, or point at a custom Python module; a live isometric shape diagram, per-backend export compat badges, and a real on-machine speed/size benchmark before you train it), **History** (runs, paired comparison, experiment records, live progress of command-line experiments), **Model quality** (failure browser, calibration, risk-coverage, confusions, flag-policy tuner, provenance, and a sortable table of `htr.train.loop` line-dataset runs). **Tools**: **Playground** (pick a card and any model: a pack's reader, a training run's reader or a registered outside model; drop a photo and see every cell with its crop, read and confidence; add a `.cardpack`, which brings its template and reader together), **Clean-up lab** (try each photo clean-up on one photo). **How to use** (these steps, and how the reader works).
+The Architecture tab shows the tensor shapes per layer, export compatibility per backend, and a measured on-machine speed and size before training.
 
-## How to use
+## Training and evaluation
 
-From a new card to a model on the phone. Start Studio with `python studio/server.py` and open http://127.0.0.1:8770. The same steps are on the **How to use** tab.
+- **Starting weights** (`studio/pretrained.py`): `legacy` (4,000 stitched digit strings) or weights from `pretrained.py make NAME`, pretrained on synthetic cells from `studio/synthgen.py`. Digit sources come from `data/digits.csv` (`CARDSTUDIO_DIGIT_SOURCES`). Weights for a different class list or a changed file are refused. Measured on ANC (369 cells, page split): `legacy` 72% vs generator v2 77% (sign test p = 0.006).
+- **Fine-tuning:** Adam, field-masked CTC loss, class-balanced sampling, augmentation (rotation, shift, shear, scale, brightness, blur, noise, erasing), early stopping on exact match, checkpoints every N epochs. All values in a `settings.json` (`trainer.py --settings`), validated live by `POST /api/train/settings/check`.
+- **Evaluation:** pooled 5-fold cross-validation split by page, or by writer when at least 5 writer codes exist (`studio/cards/<card>/writers.csv`). Alternatively a fixed train/validation/test split (`--val-frac`, `--test-frac`) where only the test part counts.
+- **Ship gate:** a field ships when the lower bound of its 95% Wilson interval reaches the target (default 85%) on at least `min_n` (default 20) held-out cells. Otherwise it stays needs-review and the app asks a person.
+- **Run control:** Stop (save and exit), Resume (new process from checkpoints), Pause (`PAUSE` file: folds hold at the end of an epoch with the process alive).
+- **Quality analysis** (Model quality tab): failure browser, calibration (ECE, recalibration), risk-coverage, confusions, flag-policy tuner, provenance, paired comparison between runs (`analysis.py`, `mlstats.py`).
 
-1. **Add the card type** (Cards tab). Under **Add a new card type**, drop one clean, flat picture of the card. Use the same kind of capture as the cards you will read later: a scan for scans, a phone photo for phone photos. Turn it the right way up, fix the detected cells, and give a name to the cell that labels each field (the label at the left of a row, or the heading above a column). Approve and save the template.
-2. **Save its grid** (Cards tab). In **Layouts**, press **Grid**. Say whether each field is a row (a column per visit, like ANC and EPI cards) or a column (a row per visit, like the NCD card). Skip printed label columns and heading rows until the boxes in the preview sit exactly on the cells people write in, then save.
-3. **Add filled cards** (Cards tab). In **Filled scans**, leave the card on Auto-identify and add your scans, photos or a PDF. Each one is matched to its template, straightened and cut into cells. Open **Scans** and press **View grid** on anything marked *check*. A scan that matches no template is refused, not guessed. Give each batch a **writer code** (W07 or a clinic id, never a name): with codes for at least five writers, training is tested on people it never saw.
-4. **Set each field's kind** (Label tab). Pick the card, then choose a kind for every field: number, date, bp, mark or text, and an expected range for numbers. Do this before labeling: the kind decides which characters the reader may produce. A date written on two lines (day.month over the year) or a blood pressure either side of a printed diagonal has a **layout** to set as well: the cell is then split into two pieces, each read as one line. You still label the whole value, such as 22/2/26 or 120/80.
-5. **Label the cells** (Label tab). Press **Label** on a field and type what each cell says. Enter saves and moves on, Ctrl+B means nothing is written, Ctrl+U means it cannot be read. Training needs labels on at least 10 pages; more pages and more writers give a better reader. Once the card has been trained, press **Read the cells with AI**: the card's own reader fills in what it is sure of and you only confirm or correct, and the queue can put the cells it is least sure of first. To share the work, send the cells to Label Studio from the strip below the table and pull the labels back.
-6. **Train and check** (Train & Ship tab). Choose the card and press **Train + gate + export**. Every labeled cell is read once by a model that never saw its page. A field ships only if the low end of its 95% interval meets the target; the rest stay needs-review. Below it, **Is there enough labeled data?** says for each field whether it only needs more checked cells (and about how many) or is not accurate enough yet, and can measure a learning curve.
-7. **Take the model** (Dashboard). In **Model registry**, press **View** on the new pack. Download the pack (template, grid, field rules, and the reader as ONNX and TensorFlow Lite), or only **reader.tflite**.
-8. **Improve it** (Model quality tab). Look at which fields and which mistakes are worst, label more of those, train again, and compare the two runs in History.
+## Card pack
 
-From the command line: `python studio/scans.py add auto FOLDER` adds a large batch of scans, `python studio/labelstudio.py start` runs the optional Label Studio, and `python studio/tflite_export.py add PACK.cardpack` adds a TensorFlow Lite reader to an existing pack.
+A `.cardpack` is a zip with `manifest.json`, `template.png`, `grid.json`, `fields.json`, `reader.onnx`, `fallback.json` and optionally `reader.tflite`. Every file is sha256-hashed in the manifest. The app refuses a pack whose hashes, class list or held-out evidence do not check out. Packs are versioned per card; a new card is a new pack, not new app code. Format and rules: [`cardpack/CARDPACK.md`](cardpack/CARDPACK.md).
 
-## Starting weights
+## API
 
-A reader is pretrained on synthetic cells before it sees your labels. The choice is a dropdown on the Train & Ship tab and is recorded with every run: `legacy` (the original 4,000 stitched digit strings) or weights made by `python studio/pretrained.py make NAME` (synthetic cells drawn on the empty cells of the real cards: grammars, two-line layouts, damage). Held-out results on the ANC card (369 cells, page split) for the same reader: 72% with `legacy` weights against 77% with generator v2 weights (sign test p = 0.006). `python studio/pretrained.py list` shows what is registered; weights for a different class list, or whose file changed, are refused.
+- Base `http://127.0.0.1:8770`. JSON in and out. Swagger UI at `/api/docs` (vendored, offline), spec at `/openapi.json`, generated from `server.py` by `tools/gen_openapi.py` (a test fails when it is stale). The spec lists routes and path parameters, not bodies.
+- **Request guard** (`request_problem`): `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding), `Sec-Fetch-Site` must be same-origin or none, and `POST` must carry `X-Card-Studio: 1`, a same-origin `Origin` and a body under the size limit.
+- `/mlflow/*` is a streaming reverse proxy to the local MLflow server, with the same Host and origin checks but without the custom header, which MLflow's own pages cannot send.
 
-## How "good" is decided
+## Experiment tracking (MLflow)
 
-A field is shipped only if the **lower end of its 95% interval**, measured on pages the model never saw (pooled 5-fold cross-validation, split by page), meets a target with enough cells. Otherwise it stays **needs-review**. Only held-out numbers are called accuracy; numbers on training pages are labelled as such. Intervals are optimistic because cells on a page are correlated.
-
-### Training options
-
-- **Evaluation.** The default is 5-fold cross-validation. In Train & Ship you can instead pick **Fixed split** (validation % and test %): whole writers (or pages, when writers are unknown) go to exactly one of train / validation / test, and only the test part is scored for the gate. The same from the command line: `python studio/trainer.py RUN --card anc --val-frac 0.15 --test-frac 0.15`. Fewer held-out cells means fewer fields reach the minimum, so the preview warns which ones. The shipped reader is still trained on all pages, as with cross-validation.
-- **Network and recipe on the Train card.** Pick the architecture (including `big-crnn` and `attn`, the two readers `studio/capacity.py` compares by hand), edit it as JSON, and set the preset, learning rate, batch, optimizer, schedule and epochs without leaving Train & Ship; the Training settings tab has every other value and edits the same settings. Values are checked against the trainer's limits as you change them (`POST /api/train/settings/check`), the field that is wrong is named, and Train stays disabled until they pass. **Download / Load settings.json** is the exact file `trainer.py --settings` takes.
-- **Pause and Stop.** *Stop* finishes the epoch, saves and exits; *Resume* starts a new process from the checkpoints. *Pause* (a `PAUSE` file in the run directory) instead holds every fold at the end of its current epoch with the process still alive, after saving a checkpoint, so you can look at the curves and carry on with *Continue* without a restart. A paused run keeps its memory and still counts as the one running job; Stop during a pause exits as usual.
-- **Datasets tab** (Data group): one table for every card type with its labels, pages, writers, whether it splits by writer or page, the test set, the newest pack and whether the data checks pass (which ones fail, on hover), with a shortcut into Train or Review. Read-only; `GET /api/datasets`. (`studio/datasets/` is where autotrain keeps snapshots of the labels it trained on; it is local data and gitignored.)
-
-## Quick start
+MLflow runs in its own virtualenv; Studio and the trainer never import it.
 
 ```sh
-pip install numpy opencv-python onnxruntime pillow pypdfium2 jsonschema    # Studio
-pip install torch                                              # only for training
-python -m venv studio/.venv-tflite && studio/.venv-tflite/bin/pip install tensorflow onnx onnxruntime numpy   # only for the TFLite reader
-python studio/server.py                                        # http://127.0.0.1:8770
+python3 -m venv studio/.venv-mlflow && studio/.venv-mlflow/bin/pip install mlflow psutil onnx onnxruntime
+python studio/mlflow_sync.py sync          # log new or changed runs (studio/runs) and experiment records
+python studio/mlflow_sync.py import DIR    # every DIR/**/mlflow_record.json (experiments outside the trainer)
+python studio/mlflow_sync.py ui            # MLflow on http://127.0.0.1:8790/mlflow/ (port 5000 is AirPlay on macOS)
 ```
 
-Studio starts empty on a fresh clone: follow How to use above with your own cards. A small synthetic pack for tests lives in `cardpack/synthetic.py`.
+The **Experiment tracking** tab starts MLflow, logs new runs in the background and embeds the UI through the `/mlflow/` proxy. A training run is logged when it ends (`CARDSTUDIO_MLFLOW=0` disables it). Store: `studio/mlflow.db` (SQLite) and `studio/mlruns/`, both gitignored.
+
+| MLflow view | Content per run |
+|---|---|
+| Overview | description (model, starting weights, held-out score with interval, ship status, per-field table), parameters (card, preset, seed, architecture, recipe `hp.*`, augmentation `aug.*`) |
+| Model metrics | `cv.exact`, `cv.lo`, `cv.hi`, `cv.cer`, `fields.shipped`, `field.<row>.*`, and per-fold curves `fold<k>.loss / val_exact / val_cer / lr` by epoch |
+| System metrics | `system/cpu_utilization_percentage`, memory, process memory, threads and Apple GPU memory, sampled every 5 s during training by `studio/sysmon.py` (needs psutil) |
+| Traces | spans written from `traces.json` records (for example per-cell preprocess, model forward, CTC decode, grammar decode) |
+| Artifacts | `train_config.yaml`, run files, best checkpoint per fold, exported reader. Predictions, labels and crops are never logged |
+| Models / registry | the ONNX reader as a logged model; records may set `register_as` for the model registry |
+
+Outside records (`mlflow_record.json`) take `name`, `run_name`, `description`, `experiment`, `experiment_description`, `params`, `metrics`, `curves`, `config`, `artifacts`, `checkpoints`, `system`, `traces`, `model`, `register_as`.
+
+## Setup
+
+Studio runs on macOS, Linux or Windows with Python 3.12 (CI uses 3.12 on Ubuntu). Everything binds to `127.0.0.1`; nothing needs a cloud account.
+
+### 1. Clone and create a virtualenv
 
 ```sh
-CARDPACK_SYNTHETIC=1 python cardpack/test_cardpack.py          # pack format
-python -m unittest discover -s studio/tests                    # Studio backend
-python -m unittest discover -s tools                           # leak check
-python tools/leakcheck.py .                                    # nothing patient-like in this tree
+git clone https://github.com/Medtronic-LABS/card-studio && cd card-studio
+python3.12 -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -r requirements.txt                          # Studio and card-pack tools
 ```
 
-## API docs (Swagger)
+### 2. Optional extras (install only what you use)
 
-With the studio running, open `/api/docs` (for example http://127.0.0.1:8793/api/docs) for a Swagger UI of every `/api/...` route, or `/openapi.json` for the spec. Swagger UI is vendored (Apache-2.0), so it works offline and nothing leaves the machine. The spec lists routes and path parameters but does not model request or response bodies. It is generated from `studio/server.py`: after adding a route run `python tools/gen_openapi.py` (a test fails if it is stale).
+| For | Install |
+|---|---|
+| Training, pretraining, export bench, the `htr` tests | `pip install torch` (Apple GPU: set `CARDSTUDIO_DEVICE=mps`) |
+| Experiment tracking tab | `python3 -m venv studio/.venv-mlflow && studio/.venv-mlflow/bin/pip install mlflow psutil onnx onnxruntime` |
+| TFLite reader in packs | `python3 -m venv studio/.venv-tflite && studio/.venv-tflite/bin/pip install tensorflow onnx onnxruntime numpy` |
+| Shared labelling | `python3 -m venv studio/.venv-labelstudio && studio/.venv-labelstudio/bin/pip install label-studio`, then `python studio/labelstudio.py start` |
+| Phone benchmark | Android platform tools (`adb`) on `PATH` and a phone with USB debugging |
 
-## Layout
+MLflow, TFLite and Label Studio each live in their own virtualenv so Studio and the trainer never import them.
+
+### 3. Start Studio
+
+```sh
+python studio/server.py              # http://127.0.0.1:8770  (--port to change)
+```
+
+| Address | What |
+|---|---|
+| `http://127.0.0.1:8770` | Studio |
+| `http://127.0.0.1:8770/api/docs` | Swagger UI for the API |
+| `http://127.0.0.1:8770/mlflow/` | MLflow through Studio's proxy (MLflow itself on port 8790) |
+| `http://127.0.0.1:8780` | Label Studio, when started |
+
+Studio starts empty on a fresh clone. Work through **Cards** in order: template, grid, scans; then label, train and export a pack (see [Adding a new card](#adding-a-new-card)). A synthetic pack for tests is in `cardpack/synthetic.py`.
+
+### 4. Your data stays local
+
+Everything Studio creates lives in gitignored folders: `data/`, `work/`, `studio/{runs,uploads,templates,cards,datasets,pretrained,experiments,...}`, `cardpack/out/`, and every image, PDF, CSV, notebook, weight and pack file. Never force-add them. Training digit data goes in `data/digits.csv` (columns `path,label,source,split`, paths relative to `data/`).
+
+### 5. Settings (environment variables)
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CARDSTUDIO_DEVICE` | `cpu` | torch device for training; `mps` trains on the Apple GPU (other devices are passed to torch untested) |
+| `CARDSTUDIO_FOLD_WORKERS` | `5` | parallel cross-validation folds; use `1` for a large network on the GPU |
+| `CARDSTUDIO_NUMERAL_POOL` | `bangla` | synthetic digit pool: `bangla`, `latin` (MNIST) or `digits` (`data/digits.csv`) |
+| `CARDSTUDIO_DIGIT_SOURCES` | `mnist,bangladigit-20k,numtadb` | sources read from `data/digits.csv` by the `digits` pool |
+| `CARDSTUDIO_MLFLOW` | on | `0` stops logging training runs to MLflow |
+| `CARDSTUDIO_STUDIO_DIR` | `studio/` | studio folder whose runs and experiments MLflow logs |
+| `CARDPACK_SYNTHETIC` | unset | `1` makes the pack tests use the synthetic pack |
+
+Secrets go in a local `.env` (gitignored; the leak check refuses any `.env*` file).
+
+### 6. Tests (the same steps as CI)
+
+```sh
+python tools/leakcheck.py .                             # nothing patient-like or secret in the tree
+CARDPACK_SYNTHETIC=1 python cardpack/test_cardpack.py   # pack format
+python cardpack/test_grammar.py                         # field grammar decoding
+python -m unittest discover -s studio/tests             # backend
+python -m unittest discover -s tools -p "test_*.py"     # tools, leak check
+```
+
+Run `python tools/leakcheck.py .` before every commit; it checks the whole tree, including untracked files, so run it on a clean clone or a worktree. Tests that need `torch`, `adb` or `htr/data` fail where those are missing (CI has none of them, see [Limits](#limits)).
+
+### 7. Troubleshooting
+
+- **Port 5000 busy on macOS:** AirPlay uses it, which is why MLflow runs on 8790.
+- **"MLflow is not running" on `/mlflow/`:** open the Experiment tracking tab or run `python studio/mlflow_sync.py ui`.
+- **`No module named 'htr.data'` on a fresh clone:** `.gitignore` has `data/`, which also matches `htr/data/`; copy that package from a working checkout.
+- **Leak check flags an absolute home path:** use paths relative to the file (`Path(__file__).resolve().parent`) or a command-line argument.
+
+## Command line
+
+| Command | Does |
+|---|---|
+| `python studio/scans.py add auto FOLDER` | match, straighten and cut a batch of scans or PDFs |
+| `python studio/trainer.py RUN --card CARD [--settings S] [--val-frac F --test-frac F] [--resume]` | train, gate and export outside the UI |
+| `python studio/pretrained.py make NAME` / `list` | build or list synthetic starting weights |
+| `python studio/tflite_export.py add PACK.cardpack` | add a TFLite reader to a pack |
+| `python studio/labelstudio.py start` | optional local Label Studio for shared labelling |
+| `python studio/mlflow_sync.py sync / import DIR / ui / status` | experiment tracking |
+| `python tools/gen_openapi.py` | regenerate the OpenAPI spec after adding a route |
+| `python tools/benchmark_device.py` | push a `.tflite` reader to a phone over adb and time it |
+| `python tools/publish.py` | refresh README numbers, run leak check and tests, commit and push |
+
+## Adding a new card
+
+1. Template: one flat image of the blank card, same capture type as the scans it will match. Fix detected cells, name the label cell of each field.
+2. Grid: `ruled-columns-v1` (a field per row, a column per visit) or `ruled-rows-v1` (a visit per row).
+3. Field kinds (`number` with range, `date`, `bp`, `mark`, `text`) and layouts (`single`, `stacked`, `diagonal`) before labelling: they decide the character mask and decoding.
+4. Add filled scans with writer codes, label at least 10 pages, train, and export the pack. Fields below the gate stay needs-review in the app.
+
+## Repository layout
 
 ```
-studio/        web app: server.py, trainer.py, detect.py, cleanup.py, mlstats.py, analysis.py, history.py, experiments.py,
-                review.py, active.py, autotrain.py, promote.py, ... static/js/ (one file per tab), and tests/
-htr/           the Bengali HTR engine: text.py, vocab.py, catalog.py, spec.py, presets.py, legacy.py, custom/, data/, eval/,
-                export/, nn/, train/ - see each module's own docstring
-cardpack/      card pack format: CARDPACK.md, schema/, cardpack.py (build, read, validate), synthetic.py
-work_phaseA/   training recipe and evaluation scripts (code only)
-tools/         leakcheck.py, screenshots.py, update_readme.py, publish.py, benchmark_device.py
-docs/          screenshots/ (registered in MANIFEST.json), status.json
+studio/        server.py (API + UI), trainer.py, synthgen.py, pretrained.py, detect.py, scans.py, subcells.py, constrained.py,
+               analysis.py, mlstats.py, history.py, experiments.py, review.py, autotrain.py, mlflow_sync.py, sysmon.py, ...,
+               static/ (index.html, js/ per tab, vendor/), tests/
+htr/           HTR engine: catalog.py, spec.py, presets.py, text.py, vocab.py, custom/, data/, eval/, export/, nn/, train/
+cardpack/      CARDPACK.md, schema/, cardpack.py (build, read, validate), grammar.py, synthetic.py
+work_phaseA/   reader definition, training recipe, evaluation scripts (code only)
+tools/         leakcheck.py, gen_openapi.py, update_readme.py, publish.py, benchmark_device.py
+docs/          architecture.md, shared-reader-plan.md, digit-reader-plan.md, status.json
 ```
-
-## Keeping this page current
-
-`python tools/publish.py` regenerates the numbers and screenshots from a running Studio, runs the leak check and the tests, then commits and pushes. Nothing is pushed if the leak check or a test fails.
 
 ## Limits
 
-- Evidence comes from a small labeled set; most fields have under 40 held-out cells, so differences of a few points are noise.
-- The phone app is not part of this repository. Phone-photo accuracy has not been measured on real labeled phone photos.
-- A new card's pack copies the ANC card's matching and photo clean-up settings; they have not been tuned on other cards. Cells written on two lines (a date stacked over its year, a blood pressure split by a printed diagonal) are split into two pieces, each read as one line (`studio/subcells.py`); how well that reads has not been measured, because no card with such cells has labels yet.
-- A grid can run either way: one field per row with a column per visit (`ruled-columns-v1`), or one visit per row with a column per field (`ruled-rows-v1`). Studio cuts, trains and packs both; the phone app only reads the first so far.
-- Held-out accuracy is split by page unless writer codes are recorded (`studio/cards/<card>/writers.csv`); with codes for five or more writers it is split by writer. The ANC pages have no writer codes, so its figures are split by page and likely overstate accuracy on a new writer.
-- A template should come from the same kind of capture as the scans it will match: a colour phone photo used as the template did not match photocopied scans of the same card.
-- License: not chosen yet. Until the maintainers add a `LICENSE` file, all rights are reserved.
+- Evidence comes from a small labelled set; most fields have under 40 held-out cells, so differences of a few points are noise. ANC pages have no writer codes, so figures are split by page and likely overstate accuracy on a new writer.
+- Labels are team-reviewed machine suggestions, not verified readings; no field is verified yet.
+- The phone app is not in this repository; phone-photo accuracy has not been measured on labelled phone photos. The app reads `ruled-columns-v1` grids only so far.
+- A new card copies the ANC card's matching and clean-up settings; they are not tuned for other cards.
+- A colour phone photo used as the template did not match photocopied scans of the same card: use the same capture type.
+- `.gitignore` has `data/`, which also matches `htr/data/`, so that package is missing from fresh clones and its tests fail there.
+- License: not chosen yet. Until a `LICENSE` file is added, all rights are reserved.
