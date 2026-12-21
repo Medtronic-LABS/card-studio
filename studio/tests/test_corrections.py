@@ -54,6 +54,19 @@ class Phone(Base):
         self.assertEqual(len(rep["rejected"]), len(bad))
         self.assertEqual(C.read_imported(), [])
 
+    def test_status_is_optional_and_unlabelled_statuses_carry_no_label(self):
+        rep = C.import_phone_zip(zip_of([rec(1), rec(2, col="c1", status="approved"), rec(3, col="c2", label="", status="queued"),
+                                         rec(4, col="c4", label=None, status="unlabelled"), rec(5, col="c5", label="7", status="queued"), rec(6, col="c6", status="done")]))
+        self.assertEqual((rep["imported"], len(rep["rejected"])), (4, 2), rep)
+        self.assertEqual({(r["col"], r["label"], r["status"]) for r in C.read_imported()},
+                         {("c3", "98", ""), ("c1", "98", "approved"), ("c2", "", "queued"), ("c4", "", "unlabelled")})
+
+    def test_label_queue_puts_queued_first(self):
+        C.import_phone_zip(zip_of([rec(1, col="c1", label="", status="unlabelled"), rec(2, col="c2", label="", status="queued"), rec(3, col="c3"),
+                                   rec(4, col="c4", label="", status="blank")]))
+        self.assertEqual([(c["col"], c["status"]) for c in C.label_queue()], [("c2", "queued"), ("c1", "unlabelled")])
+        self.assertEqual(C.label_queue(pack="other"), [])
+
     def test_crop_must_be_a_small_png(self):
         rep = C.import_phone_zip(zip_of([rec(1), rec(2)], crops={"c1.png": b"GIF89a....", "c2.png": C.PNG + b"x" * (C.MAX_CROP + 1)}))
         self.assertEqual(rep["imported"], 0)

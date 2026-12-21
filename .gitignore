@@ -25,6 +25,8 @@ studio/.venv-mlflow/
 cardpack/out/
 .dist/
 *.cardpack
+*.jsonl
+*.webp
 *.onnx
 *.tflite
 *.pt

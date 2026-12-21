@@ -81,6 +81,12 @@ def pages_from(data: bytes):
     yield im
 
 
+def downscale(bgr):
+    """A scan no larger than MAX_SIDE on its long side (the size every scan is aligned at)."""
+    s = MAX_SIDE / max(bgr.shape[:2])
+    return cv2.resize(bgr, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else bgr
+
+
 def identify(bgr, among):
     """Score a scan against each target. -> (best target or None, H, tried). `tried` = [{card, inliers, why}] best first; the winner needs
     MIN_INLIERS, a sane outline, and (when there is a runner-up) MARGIN times the runner-up's inliers."""
@@ -162,8 +168,7 @@ def add(card, data: bytes, source="scan", writer=None):
     out = []
     for i, bgr in enumerate(pages_from(data)):
         src = source if data[:4] != b"%PDF" else f"{Path(source).stem}-p{i + 1:03d}"
-        s = MAX_SIDE / max(bgr.shape[:2])
-        if s < 1: bgr = cv2.resize(bgr, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        bgr = downscale(bgr)
         sha = hashlib.sha256(cv2.imencode(".png", bgr)[1].tobytes()).hexdigest()
         t, H, tried = identify(bgr, among)
         if t is None:

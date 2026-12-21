@@ -6,7 +6,10 @@ A label is tied to its review by `label_hash` (sha256 of the normalized label, f
 the fact changes its hash, so the next `sync` call resets that cell back to pending - a stale approval can never silently keep
 training on a label nobody reviewed.
 
-`cards.labels(card, min_status=...)` filters on this file. A cell this file has no row for is `pending`."""
+`cards.labels(card, min_status=...)` filters on this file. A cell this file has no row for is `pending`.
+
+An imported cell (corrections.py) may arrive with a status: `approved` (a person corrected it in the app) enters this file as approved
+with reason "imported: corrected in the app"; `pending` enters as pending, also under `migrate` for the legacy card."""
 import csv, hashlib, statistics, threading
 from pathlib import Path
 
@@ -51,18 +54,33 @@ def _current_labels(card):
     return {(r["page"], r["row"], r["col"]): r["label"] for r in rows}
 
 
+IMPORTED_APPROVED = "imported: corrected in the app"
+
+
+def _import_status(card):
+    """{(page,row,col): status} of this card's imported cells (corrections.py `status`; "" for a phone correction)."""
+    return {(r["page"], r["row"], r["col"]): r.get("status") or "" for r, _ in cards._imported(card)}
+
+
+def _new_row(key, label, imported):
+    """The review row a cell gets when it first appears: approved when it was imported as approved, else pending."""
+    if imported.get(key) == "approved": return {"status": "approved", "reviewer": "", "reviewed": "", "reason": IMPORTED_APPROVED, "label_hash": label_hash(label)}
+    return {"status": "pending", "reviewer": "", "reviewed": "", "reason": "", "label_hash": label_hash(label)}
+
+
 def sync(card):
-    """Bring review.csv in step with the current labels: a labeled cell missing from review.csv is added as pending; a reviewed cell
+    """Bring review.csv in step with the current labels: a labeled cell missing from review.csv is added as pending (approved when it was
+    imported as approved, see the module text); a reviewed cell
     whose label changed since (label_hash no longer matches) is reset to pending with reason "label changed since review"; a review
     row for a cell that no longer has a label is dropped. -> {added, reset, dropped}."""
     with _lock:
-        current = _current_labels(card); existing = read(card)
+        current = _current_labels(card); existing = read(card); imported = _import_status(card)
         added = reset = dropped = 0
         out = {}
         for key, label in current.items():
             h = label_hash(label)
             if key not in existing:
-                out[key] = {"status": "pending", "reviewer": "", "reviewed": "", "reason": "", "label_hash": h}; added += 1
+                out[key] = _new_row(key, label, imported); added += 1
             elif existing[key]["label_hash"] != h:
                 out[key] = {"status": "pending", "reviewer": "", "reviewed": "", "reason": "label changed since review", "label_hash": h}; reset += 1
             else:
@@ -93,10 +111,11 @@ def migrate(card):
       suggestion should get a second look); labelstudio/imported -> pending.
     No-op (returns None) when review.csv already exists for this card - migrate once, review from then on with `set_status`."""
     if _path(card).exists(): return None
-    current = _current_labels(card)
+    current = _current_labels(card); imported = _import_status(card)
     if card == cards.LEGACY:
-        out = {k: {"status": "approved", "reviewer": "", "reviewed": "", "reason": "migrated: legacy ground truth", "label_hash": label_hash(v)} for k, v in current.items()}
-        write(card, out); return {"approved": len(out), "pending": 0}
+        out = {k: (_new_row(k, v, imported) if imported.get(k) in ("pending", "approved") else
+                   {"status": "approved", "reviewer": "", "reviewed": "", "reason": "migrated: legacy ground truth", "label_hash": label_hash(v)}) for k, v in current.items()}
+        write(card, out); return {"approved": sum(v["status"] == "approved" for v in out.values()), "pending": sum(v["status"] == "pending" for v in out.values())}
     p = cards.CARDS / card / "labels.csv"
     how = {}
     if p.exists():
@@ -105,8 +124,9 @@ def migrate(card):
     out = {}
     for key, label in current.items():
         h = how.get(key, "")
-        status = "approved" if h in ("typed", "corrected") else "pending"
-        reason = f"migrated: how={h or 'unknown'}"
+        by_app = h not in ("typed", "corrected") and imported.get(key) == "approved"
+        status = "approved" if h in ("typed", "corrected") or by_app else "pending"
+        reason = IMPORTED_APPROVED if by_app else f"migrated: how={h or 'unknown'}"
         out[key] = {"status": status, "reviewer": "", "reviewed": "", "reason": reason, "label_hash": label_hash(label)}
     write(card, out)
     return {"approved": sum(v["status"] == "approved" for v in out.values()), "pending": sum(v["status"] == "pending" for v in out.values())}
