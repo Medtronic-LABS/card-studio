@@ -16,6 +16,16 @@ class Base(ScanBase):
         for key, kind, rng in ((F[0], "number", [30, 150]), (F[1], "date", None), (F[2], "bp", None), (F[3], "mark", None)): labeling.set_field("alpha", key, kind, rng)
 
 
+class Validate(unittest.TestCase):
+    def test_a_label_is_normalized_and_checked_against_its_field(self):
+        num = {"key": "w", "kind": "number", "range": [30, 150]}
+        self.assertEqual(labeling.validate(num, " ৫২ "), ("52", None))
+        self.assertEqual(labeling.validate(num, ""), ("", None))
+        self.assertIsNotNone(labeling.validate(num, "500")[1])                       # allowed, but outside the range: a warning
+        for bad in ("5a", "1" * (labeling.MAX_LABEL + 1)):
+            with self.assertRaises(ValueError, msg=bad): labeling.validate(num, bad)
+
+
 class Kinds(Base):
     def test_kinds_are_saved_and_checked(self):
         self.assertEqual([(f["key"], f["kind"], f["range"]) for f in cards.fields("alpha")],

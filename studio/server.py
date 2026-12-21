@@ -18,13 +18,27 @@ NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 VENDOR = {"/vendor/tabler.min.css", "/vendor/TABLER-LICENSE.txt", "/vendor/pico.min.css", "/vendor/PICO-LICENSE.md",
           "/vendor/swagger-ui.css", "/vendor/swagger-ui-bundle.js", "/vendor/SWAGGER-UI-LICENSE.txt"}   # vendored, MIT; no CDN
 HIGH, MID = 0.67, 0.25
-MAX_BODY = 40 * 1024 * 1024      # a phone photo or PDF; anything bigger is refused before it is read
+MAX_BODY = 40 * 1024 * 1024      # a phone photo or PDF; anything bigger is refused before it is read (a streamed route has its own cap: body_limit)
+SCANS_ROUTE = "/api/import/scans"
 UPLOAD_TTL = 24 * 3600           # uploaded photos are patient data: deleted after a day
 
 
-def request_problem(method, headers, port):
+def streams_body(path, headers):
+    """True for a request whose body is streamed to disk instead of read into memory: a card-scan bundle sent as the zip itself."""
+    return path == SCANS_ROUTE and not headers.get("Content-Type", "").lower().startswith("multipart/")
+
+
+def body_limit(path, headers):
+    """The largest body a POST to `path` may send: MAX_BODY, or import_scans.MAX_HTTP_BUNDLE for a streamed card-scan bundle."""
+    if not streams_body(path, headers): return MAX_BODY
+    import import_scans
+    return import_scans.MAX_HTTP_BUNDLE
+
+
+def request_problem(method, headers, port, limit=MAX_BODY):
     """None if the request may proceed, else (status, message). The server listens on 127.0.0.1 only, but a web page
-    open in the user's browser can still reach it (cross-site posts, DNS rebinding), so the origin is checked too."""
+    open in the user's browser can still reach it (cross-site posts, DNS rebinding), so the origin is checked too.
+    limit: the largest body allowed (body_limit)."""
     ok_host = {f"127.0.0.1:{port}", f"localhost:{port}"}
     if headers.get("Host", "") not in ok_host:
         return 421, "bad Host header (DNS rebinding guard)"
@@ -40,8 +54,8 @@ def request_problem(method, headers, port):
             n = int(headers.get("Content-Length", "0"))
         except ValueError:
             return 400, "bad Content-Length"
-        if n < 0 or n > MAX_BODY:
-            return 413, f"body too large (limit {MAX_BODY // 2**20} MB)"
+        if n < 0 or n > limit:
+            return 413, f"body too large (limit {limit // 2**20} MB)"
     return None
 
 
@@ -449,7 +463,7 @@ class H(BaseHTTPRequestHandler):
         self._send(code, {"error": msg})
 
     def _guard(self, method):
-        bad = request_problem(method, self.headers, self.server.server_address[1])
+        bad = request_problem(method, self.headers, self.server.server_address[1], body_limit(self.path, self.headers))
         if bad:
             self._err(*bad); return True
         return False
@@ -702,7 +716,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path.startswith("/mlflow/"): return self._mlflow("POST")
         if self._guard("POST"): return
-        n = int(self.headers.get("Content-Length", 0)); body = self.rfile.read(n)
+        n = int(self.headers.get("Content-Length", 0)); stream = streams_body(self.path, self.headers); body = b"" if stream else self.rfile.read(n)
         try:
             if self.path.split("?")[0] == "/api/analyze": return self._analyze(body, parse_qs(urlparse(self.path).query))
             if self.path == "/api/save": return self._save(json.loads(body))
@@ -810,8 +824,9 @@ class H(BaseHTTPRequestHandler):
             if m: return self._send(200, scans.recut(m[1]) if m[2] == "recut" else scans.remove(m[1], str(json.loads(body or b"{}").get("page", ""))))
             if self.path == "/api/import/corrections": return self._send(200, corrections.import_phone_zip(body))
             if self.path == "/api/import/label-studio": return self._send(200, corrections.import_label_studio(body))
-            if self.path == "/api/import/scans":           # a card-scan bundle (import_scans.py): multipart field `bundle`, or the zip as the body
+            if self.path == SCANS_ROUTE:                   # a card-scan bundle (import_scans.py): the zip as the body (streamed), or multipart field `bundle`
                 import import_scans
+                if stream: return self._send(200, import_scans.import_stream(self.rfile, n))
                 return self._send(200, import_scans.import_bundle(form_file(body, self.headers.get("Content-Type", ""), "bundle")))
         except KeyError as e:
             return self._err(404 if "no such" in str(e) else 400, str(e).strip("'\""))

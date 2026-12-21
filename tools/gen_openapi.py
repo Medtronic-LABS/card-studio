@@ -9,6 +9,24 @@ SRC = ROOT / "studio" / "server.py"
 OUT = ROOT / "studio" / "static" / "openapi.json"
 NAMES = ["card", "run", "pack", "template", "version", "id", "name", "file"]
 SKIP = {"/", "/idtest", "/openapi.json", "/api/docs"}
+_INT = {"type": "integer"}
+DOCS = {     # (method, path): the request and response bodies of a route whose body is not plain JSON; every other route is not modelled
+    ("post", "/api/import/scans"): {
+        "description": "Import a card-scan bundle (studio/import_scans.py). Send the zip as the body (application/zip: streamed to a temporary file, "
+                       "up to import_scans.MAX_HTTP_BUNDLE bytes) or as the multipart field `bundle` (parsed in memory, up to server.MAX_BODY bytes). "
+                       "Use the CLI (python -m studio.import_scans) for a larger bundle.",
+        "requestBody": {"required": True, "content": {
+            "application/zip": {"schema": {"type": "string", "format": "binary"}},
+            "multipart/form-data": {"schema": {"type": "object", "required": ["bundle"], "properties": {"bundle": {"type": "string", "format": "binary"}}}}}},
+        "responses": {"200": {"description": "What was imported, skipped and rejected", "content": {"application/json": {"schema": {
+            "type": "object", "properties": {
+                "scans": _INT, "matched": _INT, "cells_written": _INT, "queued_first": _INT,
+                "skipped": {"type": "object", "properties": {k: _INT for k in ("misaligned", "invalid_label", "unmatched", "unknown_card")}},
+                "rejected": {"type": "array", "items": {"type": "object", "properties": {
+                    "line": {"type": "integer", "nullable": True}, "scan_id": {"type": "string", "nullable": True}, "reason": {"type": "string"}}}}}}}}},
+            "400": {"description": "The bundle was refused whole (unsafe path, too many entries, a member too large, not a zip, no scans.jsonl): {\"error\": message}"},
+            "413": {"description": "The body is over the route's limit: {\"error\": message}"}}},
+}
 
 
 def split_top(s):
@@ -49,13 +67,16 @@ def name_params(path):
 
 
 def routes():
-    src = SRC.read_text().splitlines()
+    text = SRC.read_text(); src = text.splitlines()
+    consts = dict(re.findall(r'^([A-Z_]+) = "(/api/[^"]*)"', text, re.M))      # a route named by a module-level constant
     start = {m: next(i for i, l in enumerate(src) if f"def do_{m}(" in l) for m in ("GET", "POST")}
     end = {"GET": start["POST"], "POST": len(src)}
     found = {}
     for m in ("GET", "POST"):
         for l in src[start[m]:end[m]]:
             for lit in re.findall(r'(?:p|self\.path(?:\.split\("\?"\)\[0\])?) == "(/[^"]*)"', l): found.setdefault(lit, set()).add(m)
+            for name in re.findall(r'(?:p|self\.path) == ([A-Z_]+)\b', l):
+                if name in consts: found.setdefault(consts[name], set()).add(m)
             for rx in re.findall(r'(?:fullmatch|match)\(r"(/[^"]+)"', l):
                 if rx.startswith("/api/") or rx.startswith("/js"):
                     for t in expand(rx): found.setdefault(t, set()).add(m)
@@ -78,9 +99,10 @@ def build():
                   "responses": {"200": {"description": "OK", "content": {ctype: {"schema": {} if ctype == "application/json" else {"type": "string", "format": "binary"}}}},
                                 "4XX": {"description": "Refused or invalid: {\"error\": message}"}}}
             if m == "POST": op["requestBody"] = {"content": {"application/json": {"schema": {"type": "object"}}}}
+            op.update(DOCS.get((m.lower(), path), {}))
             item[m.lower()] = op
     return {"openapi": "3.0.3", "info": {"title": "Card Studio local API", "version": "1",
-            "description": "Local only (127.0.0.1). Generated from studio/server.py by tools/gen_openapi.py; request and response bodies are not modelled. Cross-site requests are refused, so use this page from the studio's own origin."},
+            "description": "Local only (127.0.0.1). Generated from studio/server.py by tools/gen_openapi.py; request and response bodies are not modelled, except for the routes in its DOCS table. Cross-site requests are refused, so use this page from the studio's own origin."},
             "paths": paths}
 
 

@@ -80,6 +80,16 @@ def check(field, label):
     return None, None
 
 
+def validate(field, raw):
+    """The label `raw` becomes for this field ({key, kind, range}): Bangla digits as 0-9, spaces collapsed. -> (label, warning or None);
+    an empty label has no warning. Raises ValueError when it is longer than MAX_LABEL or has a character the field cannot hold."""
+    label = normalize(raw)
+    if len(label) > MAX_LABEL: raise ValueError(f"label is longer than {MAX_LABEL} characters")
+    err, warn = check(field, label) if label else (None, None)
+    if err: raise ValueError(err)
+    return label, warn
+
+
 def overview(card):
     """Per field: its kind, how many inked cells there are and how far labeling has got; plus what training still needs."""
     import suggest
@@ -144,11 +154,8 @@ def save(card, page, field, visit, label="", note="", confirm=False, how=None):
     if field not in fl: raise KeyError("no such field")
     if (page, field, visit) not in _cells(card): raise KeyError("no such cell")
     if note not in NOTES: raise ValueError("note must be empty, blank or unreadable")
-    label = "" if note else normalize(label)
+    label, warn = ("", None) if note else validate(fl[field], label)
     if not note and not label: raise ValueError("type what the cell says, or mark it blank or unreadable")
-    if len(label) > MAX_LABEL: raise ValueError(f"label is longer than {MAX_LABEL} characters")
-    err, warn = check(fl[field], label) if label else (None, None)
-    if err: raise ValueError(err)
     if label and not warn and fl[field].get("layout", "single") != "single":
         import subcells
         if subcells.split_label(fl[field]["layout"], label) is None:

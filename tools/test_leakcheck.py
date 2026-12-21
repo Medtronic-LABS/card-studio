@@ -30,9 +30,11 @@ class Check(unittest.TestCase):
         for rel in ("crop.jpg", "reader.onnx", "labels.csv", "nb.ipynb", "card.pdf", "photo.heic"): self.assertTrue(any(rel in o for o in out), rel)
 
     def test_a_card_scan_bundle_and_what_it_imports_are_refused_anywhere(self):
-        for rel in ("bundle.zip", "scans.jsonl", "photos/scan-1.webp", "photos/scan-2.jpg", "studio/imports/labels_imported.txt", "studio/imports/crops/bp/c1/ph-1.png"):
+        for rel in ("bundle.zip", "scans.jsonl", "photos/scan-1.webp", "photos/scan-2.jpg", "photos/scan-3.png", "studio/imports/labels_imported.txt",
+                    "studio/imports/crops/bp/c1/ph-1.png", "studio/imports/photos/scan-4.png"):
             self.put(rel, b"x")
-        self.assertEqual(len(self.found()), 6, self.found())
+        self.assertEqual(len(self.found()), 8, self.found())
+        self.assertTrue(any(o.startswith("photos/scan-3.png") for o in self.found()))
 
     def test_data_directories_are_refused_even_for_innocent_files(self):
         for d in ("work", "data", "studio/runs", "studio/uploads", "studio/imports", "studio/experiments", "studio/datasets", "studio/seedexp", "cardpack/out"): self.put(f"{d}/note.txt", "hello")
