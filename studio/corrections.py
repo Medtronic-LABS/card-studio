@@ -1,6 +1,6 @@
 """Import corrected labels into Studio. Local only; never touches work/labels.csv.
 
-Two sources, one destination (studio/imports/labels_imported.csv; crops that arrive with a correction go to
+Three sources, one destination (studio/imports/labels_imported.csv; crops that arrive with a correction go to
 studio/imports/crops/<field>/<col>/<page>.png, the same layout as work/crops so the trainer reads them the same way):
 
 1. Phone corrections: a zip (or a folder pulled off the phone) with
@@ -8,9 +8,19 @@ studio/imports/crops/<field>/<col>/<page>.png, the same layout as work/crops so 
                           and optionally "card" (one id per photographed card: the cells of one card share a page here) and "writer"
                           (a code such as W07, never a name: recorded for the card's pack so cross-validation can split by writer)
      crops/<name>.png     the cell image the person looked at (crop = member name)
-   `col` is the visit column as "c<N>" (c1 = first visit). `field` is the pack's field key.
+   `col` is the visit as "c<N>" (c1 = first visit: a column, or a row on a card whose fields run down the columns). `field` is the pack's field key.
+   Optional "status" (import_scans.py sets it; a phone correction leaves it out):
+     ""           the default: a labeled cell, as before
+     pending      labeled, waiting for a reviewer (review.py adds it to review.csv as pending)
+     approved     labeled and already checked by a person (a correction made in the app): review.py adds it as approved
+     queued       no label yet, to be labeled before anything else (label_queue lists these first)
+     unlabelled   no label yet (cut, nothing known about it)
+     blank        no label: a person confirmed the cell is empty
+   The last three carry an empty label, are never trained on (cards.labels skips empty labels) and wait in label_queue (blank excepted).
 2. Label Studio JSON export: tasks whose image file is named <field>_<col>_<page>.png (as the Studio's own Label Studio
    project names them); the cell image is the existing work/crops file, so only the label is imported.
+3. Card-scan bundles (import_scans.py): whole photos are aligned and the visit's cells cut, then written here as phone corrections
+   with source "scan-bundle" and a status.
 
 A re-import is safe: rows are keyed by (page, field, col) and the newest wins.
 CLI: python corrections.py import-phone <zip|folder>   |   python corrections.py import-ls <export.json>   |   python corrections.py summary
@@ -20,7 +30,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 IMPORTS = HERE / "imports"
-CSV_COLS = ["page", "row", "col", "label", "crop", "source", "pack", "pack_version", "created"]
+CSV_COLS = ["page", "row", "col", "label", "crop", "source", "pack", "pack_version", "created", "status"]   # status: added last, "" in older files
+STATUSES = ("", "pending", "approved", "queued", "unlabelled", "blank")
+NO_LABEL = ("queued", "unlabelled", "blank")     # statuses whose label is empty
+QUEUE_ORDER = ("queued", "unlabelled")          # label_queue: queued cells first
 FIELD = re.compile(r"^[A-Za-z0-9_]{1,40}$")
 COL = re.compile(r"^c[1-9][0-9]?$")
 ID = re.compile(r"^[0-9A-Za-z-]{8,64}$")
@@ -65,8 +78,8 @@ def _clean_label(v):
     return v
 
 
-def import_phone(read_member, names, jsonl_name="corrections.jsonl"):
-    """read_member(name)->bytes, names = member names. Returns a report; bad records are skipped with a reason."""
+def import_phone(read_member, names, jsonl_name="corrections.jsonl", source="phone"):
+    """read_member(name)->bytes, names = member names. source: what the rows are marked as coming from. Returns a report; bad records are skipped with a reason."""
     if jsonl_name not in names: raise ValueError("no corrections.jsonl in the upload")
     lines = [l for l in read_member(jsonl_name).decode("utf-8").splitlines() if l.strip()]
     if len(lines) > MAX_RECORDS: raise ValueError(f"too many records (limit {MAX_RECORDS})")
@@ -79,7 +92,12 @@ def import_phone(read_member, names, jsonl_name="corrections.jsonl"):
             if not FIELD.match(str(r.get("field", ""))): raise ValueError("bad field key")
             if not COL.match(str(r.get("col", ""))): raise ValueError("col must be c1, c2, ...")
             if not isinstance(r.get("pack_version"), int) or not FIELD.match(str(r.get("pack_id", ""))): raise ValueError("pack_id / pack_version missing")
-            label = _clean_label(r.get("label"))
+            status = str(r.get("status") or "")
+            if status not in STATUSES: raise ValueError(f"status must be one of {', '.join(s for s in STATUSES if s)}")
+            if status in NO_LABEL:
+                if str(r.get("label") or "").strip(): raise ValueError(f"a {status} cell has no label")
+                label = ""
+            else: label = _clean_label(r.get("label"))
             card = r.get("card")
             if card is not None and not ID.match(str(card)): raise ValueError("bad card id")
             writer = str(r.get("writer") or "")
@@ -93,7 +111,7 @@ def import_phone(read_member, names, jsonl_name="corrections.jsonl"):
             out = cropdir / r["field"] / r["col"] / f"{page}.png"
             out.parent.mkdir(parents=True, exist_ok=True); out.write_bytes(png)
             good.append({"page": page, "row": r["field"], "col": r["col"], "label": label, "crop": str(out.relative_to(IMPORTS)),
-                         "source": "phone", "pack": r["pack_id"], "pack_version": r["pack_version"], "created": str(r.get("created", ""))[:32]})
+                         "source": source, "pack": r["pack_id"], "pack_version": r["pack_version"], "created": str(r.get("created", ""))[:32], "status": status})
             if writer: writers.setdefault((r["pack_id"], writer), set()).add(page)
         except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as e:
             bad.append({"line": n, "reason": str(e)})
@@ -102,14 +120,28 @@ def import_phone(read_member, names, jsonl_name="corrections.jsonl"):
     return {"records": len(lines), "imported": len(good), "new": added, "changed": changed, "rejected": bad, "writers_recorded": noted}
 
 
+def card_for_pack(pack_id):
+    """The Studio card whose pack id is `pack_id`, or None."""
+    import cards
+    return next((c["id"] for c in cards.list_cards() if cards.pack_id(c["id"]) == pack_id), None)
+
+
 def _record_writers(writers):
     """Say who wrote the imported cards, for the card each pack belongs to. -> number of pages that got a writer; a pack with no card here is skipped."""
     import cards
     n = 0
     for (pack_id, writer), pages in writers.items():
-        card = next((c["id"] for c in cards.list_cards() if cards.pack_id(c["id"]) == pack_id), None)
+        card = card_for_pack(pack_id)
         if card is not None: n += cards.set_writers(card, writer, sorted(pages))
     return n
+
+
+def label_queue(pack=None):
+    """Imported cells that still need a label, `queued` ones first, then `unlabelled`; within each by pack, field, visit, page.
+    -> [{page, field, col, pack, pack_version, crop, status}]. pack: only that pack's cells."""
+    rows = [r for r in read_imported() if r.get("status") in QUEUE_ORDER and (pack is None or r["pack"] == pack)]
+    rows.sort(key=lambda r: (QUEUE_ORDER.index(r["status"]), r["pack"], r["row"], int(r["col"][1:]), r["page"]))
+    return [{"page": r["page"], "field": r["row"], "col": r["col"], "pack": r["pack"], "pack_version": r["pack_version"], "crop": r["crop"], "status": r["status"]} for r in rows]
 
 
 def import_phone_zip(data: bytes):

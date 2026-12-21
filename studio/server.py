@@ -62,6 +62,18 @@ def mlflow_problem(method, headers, port):
 HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length"}
 
 
+def form_file(body, ctype, name):
+    """The bytes of form field `name` of a multipart/form-data body. Any other body is the file itself and is returned as it is."""
+    if not ctype.lower().startswith("multipart/form-data"): return body
+    from email.parser import BytesParser
+    from email.policy import HTTP
+    msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + ctype.encode("latin-1") + b"\r\n\r\n" + body)
+    if not msg.is_multipart(): raise ValueError("malformed multipart body")
+    for part in msg.iter_parts():
+        if part.get_param("name", header="content-disposition") == name: return part.get_payload(decode=True) or b""
+    raise ValueError(f"no {name!r} field in the form")
+
+
 def purge_uploads(ttl=UPLOAD_TTL, now=None):
     """Delete uploaded photos older than ttl seconds. Returns how many were removed."""
     now = time.time() if now is None else now
@@ -798,6 +810,9 @@ class H(BaseHTTPRequestHandler):
             if m: return self._send(200, scans.recut(m[1]) if m[2] == "recut" else scans.remove(m[1], str(json.loads(body or b"{}").get("page", ""))))
             if self.path == "/api/import/corrections": return self._send(200, corrections.import_phone_zip(body))
             if self.path == "/api/import/label-studio": return self._send(200, corrections.import_label_studio(body))
+            if self.path == "/api/import/scans":           # a card-scan bundle (import_scans.py): multipart field `bundle`, or the zip as the body
+                import import_scans
+                return self._send(200, import_scans.import_bundle(form_file(body, self.headers.get("Content-Type", ""), "bundle")))
         except KeyError as e:
             return self._err(404 if "no such" in str(e) else 400, str(e).strip("'\""))
         except (ValueError, OSError) as e:
