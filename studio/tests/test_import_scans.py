@@ -142,6 +142,16 @@ class Import(Base):
         self.assertEqual({k: (self.rows()[k]["label"], self.rows()[k]["status"]) for k in ("weight_kg", "bp")}, {"weight_kg": ("", "blank"), "bp": ("", "blank")})
         self.assertNotIn("weight_kg", [c["field"] for c in corrections.label_queue()])
 
+    def test_an_unchanged_model_value_the_card_cannot_hold_is_queued_not_labelled(self):
+        I.import_bundle(bundle([scan(fields=[f("weight_kg", "unchanged", "52.75"), f("bp", "unchanged", "120/70")])], {"photos/scan-0001.jpg": self.photo()}))
+        rows = self.rows()
+        self.assertEqual({k: (rows[k]["label"], rows[k]["status"]) for k in ("weight_kg", "bp")}, {"weight_kg": ("", "queued"), "bp": ("120/70", "pending")})
+        self.assertIn("weight_kg", [c["field"] for c in corrections.label_queue()])
+
+    def test_not_in_telemetry_is_unlabelled(self):
+        I.import_bundle(bundle([scan(fields=[f("weight_kg", "not_in_telemetry", "52")])], {"photos/scan-0001.jpg": self.photo()}))
+        self.assertEqual((self.rows()["weight_kg"]["label"], self.rows()["weight_kg"]["status"]), ("", "unlabelled"))
+
     def test_malformed_field_entries_reject_the_scan_not_the_import(self):
         for bad in ({"key": ["bp"], "disposition": "unchanged", "final_value": "1"}, {"key": "bp", "disposition": {"x": 1}, "final_value": "1"},
                     {"key": "bp", "disposition": "unchanged", "final_value": ["1"]}):

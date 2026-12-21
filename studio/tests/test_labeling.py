@@ -22,6 +22,8 @@ class Validate(unittest.TestCase):
         self.assertEqual(labeling.validate(num, " ৫২ "), ("52", None))
         self.assertEqual(labeling.validate(num, ""), ("", None))
         self.assertIsNotNone(labeling.validate(num, "500")[1])                       # allowed, but outside the range: a warning
+        self.assertIn("decimal", labeling.validate(num, "57.25")[1])                 # a card value has at most one decimal
+        self.assertEqual(labeling.validate(num, "57.5"), ("57.5", None))
         for bad in ("5a", "1" * (labeling.MAX_LABEL + 1)):
             with self.assertRaises(ValueError, msg=bad): labeling.validate(num, bad)
 

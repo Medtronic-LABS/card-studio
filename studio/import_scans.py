@@ -21,7 +21,10 @@ Label and status from `disposition` (status is the `status` column of labels_imp
     unchanged            label = final_value, pending (a reviewer still has to approve it); an empty final_value is a confirmed blank cell
     corrected            label = final_value, approved (a person corrected it in the app); with no final_value it counts as corrected_no_value
     corrected_no_value   no label, queued: corrections.label_queue lists these first
-    not_scanned          no label, unlabelled
+    not_scanned          no label, unlabelled (the model read nothing for the field)
+    not_in_telemetry     no label, unlabelled (the model read a value, but the app never reported what the SK did with that field)
+An unchanged final_value that its field's checks warn about (labeling.check: a shape, range or more than labeling.MAX_DECIMALS decimals the
+card cannot hold, such as a model's 6.76) is not trusted as a label: the cell is queued for a person instead.
 A cell of the visit that the scan names no field for is written unlabelled. Training uses pending and approved labels; the audit gate
 (cards.labels(min_status="approved")) only approved ones.
 
@@ -61,7 +64,8 @@ MAX_PHOTO = 40 * 1024 ** 2
 MAX_JSONL = 64 * 1024 ** 2
 PHOTO = re.compile(r"^photos/([A-Za-z0-9][A-Za-z0-9-]{0,63})\.(jpg|jpeg|png|webp)$")
 SCAN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
-STATUS = {"unchanged": corrections.PENDING, "corrected": corrections.APPROVED, "corrected_no_value": corrections.QUEUED, "not_scanned": corrections.UNLABELLED}
+STATUS = {"unchanged": corrections.PENDING, "corrected": corrections.APPROVED, "corrected_no_value": corrections.QUEUED, "not_scanned": corrections.UNLABELLED,
+          "not_in_telemetry": corrections.UNLABELLED}
 
 
 class BadBundle(ValueError):
@@ -119,7 +123,8 @@ def _cell(field, entry):
     if disp not in STATUS: raise ValueError(f"unknown disposition {disp[:24]!r}")
     if STATUS[disp] in corrections.NO_LABEL: return "", STATUS[disp]
     value = entry.get("final_value")
-    label, _ = labeling.validate(field, "" if value is None else value)
+    label, warning = labeling.validate(field, "" if value is None else value)
+    if label and warning and STATUS[disp] == corrections.PENDING: return "", corrections.QUEUED
     if label: return label, STATUS[disp]
     return "", (corrections.BLANK if STATUS[disp] == corrections.PENDING else corrections.QUEUED)
 
