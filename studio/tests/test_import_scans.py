@@ -61,7 +61,7 @@ class Base(unittest.TestCase):
 
 class Import(Base):
     def test_happy_path_writes_the_visit_cells_with_pack_col_writer_and_labels(self):
-        fields = [f("weight_kg", "unchanged", "52"), f("bp", "corrected", "120/70", "120/79"), f("eye_exam", "corrected_no_value"), f("visit_date", "not_scanned")]
+        fields = [f("weight_kg", "unchanged", "52"), f("bp", "corrected", "120/70", "120/79"), f("eye_exam", "corrected_no_value"), f("visit_date", "not_in_telemetry")]
         rep = I.import_bundle(bundle([scan(fields=fields)], {"photos/scan-0001.jpg": self.photo()}))
         self.assertEqual({k: rep[k] for k in ("scans", "matched", "cells_written", "queued_first", "skipped")},
                          {"scans": 1, "matched": 1, "cells_written": 5, "queued_first": 1, "skipped": SKIPPED_NONE}, rep)
@@ -83,7 +83,7 @@ class Import(Base):
         self.assertTrue(np.array_equal(mine, theirs))
 
     def test_queue_lists_corrected_no_value_first(self):
-        I.import_bundle(bundle([scan(fields=[f("visit_date", "not_scanned"), f("note", "corrected_no_value"), f("bp", "corrected", "")])], {"photos/scan-0001.jpg": self.photo()}))
+        I.import_bundle(bundle([scan(fields=[f("visit_date", "not_in_telemetry"), f("note", "corrected_no_value"), f("bp", "corrected", "")])], {"photos/scan-0001.jpg": self.photo()}))
         q = corrections.label_queue()
         self.assertEqual([(c["field"], c["status"]) for c in q][:2], [("bp", "queued"), ("note", "queued")])
         self.assertEqual({c["status"] for c in q[2:]}, {"unlabelled"})
@@ -148,9 +148,16 @@ class Import(Base):
         self.assertEqual({k: (rows[k]["label"], rows[k]["status"]) for k in ("weight_kg", "bp")}, {"weight_kg": ("", "queued"), "bp": ("120/70", "pending")})
         self.assertIn("weight_kg", [c["field"] for c in corrections.label_queue()])
 
-    def test_not_in_telemetry_is_unlabelled(self):
-        I.import_bundle(bundle([scan(fields=[f("weight_kg", "not_in_telemetry", "52")])], {"photos/scan-0001.jpg": self.photo()}))
-        self.assertEqual((self.rows()["weight_kg"]["label"], self.rows()["weight_kg"]["status"]), ("", "unlabelled"))
+    def test_not_in_telemetry_and_model_null_are_unlabelled(self):
+        I.import_bundle(bundle([scan(fields=[f("weight_kg", "not_in_telemetry", "52"), f("bp", "model_null")])], {"photos/scan-0001.jpg": self.photo()}))
+        self.assertEqual({k: (self.rows()[k]["label"], self.rows()[k]["status"]) for k in ("weight_kg", "bp")},
+                         {"weight_kg": ("", "unlabelled"), "bp": ("", "unlabelled")})
+
+    def test_an_unchanged_value_the_export_marks_unusable_is_queued(self):
+        I.import_bundle(bundle([scan(fields=[{**f("weight_kg", "unchanged", "52"), "label_usable": False}, {**f("bp", "unchanged", "120/70"), "label_usable": True}])],
+                               {"photos/scan-0001.jpg": self.photo()}))
+        self.assertEqual({k: (self.rows()[k]["label"], self.rows()[k]["status"]) for k in ("weight_kg", "bp")},
+                         {"weight_kg": ("", "queued"), "bp": ("120/70", "pending")})
 
     def test_malformed_field_entries_reject_the_scan_not_the_import(self):
         for bad in ({"key": ["bp"], "disposition": "unchanged", "final_value": "1"}, {"key": "bp", "disposition": {"x": 1}, "final_value": "1"},
