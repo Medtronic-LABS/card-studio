@@ -33,6 +33,7 @@ PAGE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 WRITER = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
 MIN_WRITER_UNITS = 5     # a writer-disjoint 5-fold split needs at least this many writers
 KINDS = ("number", "date", "bp", "mark", "text")
+DEFAULT_KIND = "text"   # the kind of a field fields.json says nothing about
 KIND_CHARS = {"number": "-.0123456789", "date": "-./0123456789", "bp": "/0123456789", "mark": "-xy"}   # text = every class
 META_KIND = {"numeric": "number", "date": "date", "bp": "bp", "mark": "mark", "text": "text"}
 MIN_PAGES = 10          # 5 folds by page, and each fold still needs validation and training pages
@@ -96,6 +97,12 @@ def pack_versions(card):
     return sorted(int(p.stem[len(pid) + 2:]) for p in PACKS.glob(f"{pid}_v*.cardpack") if p.stem[len(pid) + 2:].isdigit())
 
 
+def newest_pack(card):
+    """The newest installed .cardpack of a card (or of a pack id with no Studio card), or None when none is installed."""
+    vs = pack_versions(card)
+    return PACKS / f"{pack_id(card)}_v{vs[-1]}.cardpack" if vs else None
+
+
 def fields(card):
     """[{key, kind, range, layout}] in grid order (rows, or columns when the grid's fields run down the columns). `anc`: every field in model_meta.json."""
     if card == LEGACY:
@@ -109,7 +116,7 @@ def fields(card):
         raise ValueError(f"fields.json names fields that are not in the grid: {', '.join(unknown)}")
     out = []
     for r in rows:
-        s = spec.get(r, {}); kind = s.get("kind", "text"); rng = s.get("range"); layout = s.get("layout", "single")
+        s = spec.get(r, {}); kind = s.get("kind", DEFAULT_KIND); rng = s.get("range"); layout = s.get("layout", "single")
         if kind not in KINDS:
             raise ValueError(f"{r}: unknown field kind {kind!r}")
         if rng is not None and (kind != "number" or len(rng) != 2 or not rng[0] < rng[1]):
@@ -232,7 +239,9 @@ def labels(card, holdout=False, min_status=None):
     return rows, bad
 
 
-def _labels(card):
+def _labels(card, imported=None):
+    """-> (rows, problems) of labels(), before the held-out and review filters. imported: _imported(card), when the caller has read it already."""
+    imported = _imported(card) if imported is None else imported
     cells = {}
     if card == LEGACY:
         for f in ("labels.csv", "labels_new.csv"):
@@ -240,7 +249,7 @@ def _labels(card):
             if p.exists():
                 for r in csv.DictReader(open(p, newline="")):
                     cells[(r["page"], r["row"], r["col"])] = (r["label"], "")
-        for r, crop in _imported(card):
+        for r, crop in imported:
             cells[(r["page"], r["row"], r["col"])] = (r["label"], crop)
         return [{"page": k[0], "row": k[1], "col": k[2], "label": v[0], "crop": v[1]} for k, v in sorted(cells.items()) if v[0].strip() != ""], {}
     p = CARDS / card / "labels.csv"
@@ -248,7 +257,7 @@ def _labels(card):
         with open(p, newline="") as fh:
             for r in csv.DictReader(fh):
                 cells[(r["page"], r["row"], r["col"])] = (r["label"], "")
-    for r, crop in _imported(card):
+    for r, crop in imported:
         cells[(r["page"], r["row"], r["col"])] = (r["label"], crop)
     m = meta(); allowed = {k: {m["classes"][i] for i in v} for k, v in masks(card).items()}
     bn = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
@@ -282,7 +291,9 @@ def base_members(card):
     empty until the trainer fills it. Match and preprocessing settings are the ANC pack's; they have not been tuned on other cards."""
     import cardpack as cp
     if card == LEGACY:
-        return cp.read(max(PACKS.glob("anc_v*.cardpack"), key=lambda p: int(p.stem.split("_v")[1])))
+        newest = newest_pack(LEGACY)
+        if newest is None: raise ValueError(f"no {LEGACY} pack is installed")
+        return cp.read(newest)
     import cv2
     pid = pack_id(card)
     if not PACK_ID.match(pid):
@@ -346,6 +357,11 @@ def list_cards():
 
 def exists(card):
     return card == LEGACY or (bool(NAME.match(card)) and (TEMPLATES / card).is_dir())
+
+
+def card_for_pack(pid):
+    """The Studio card whose pack id is `pid`, or None."""
+    return next((c["id"] for c in list_cards() if pack_id(c["id"]) == pid), None)
 
 
 # ---------------------------------------------------------------- who wrote each card

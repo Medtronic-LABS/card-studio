@@ -9,7 +9,7 @@ The bundle is a zip:
 
 Each matched scan's photo is aligned to its card's template and the cells of its visit are cut with the steps scans.py and the phone use
 (cleanup.align, cleanup.warp, cleanup.cut_cells, scans.downscale): nothing about alignment or cutting lives in this file. The visit is c<N>
-for visit_number N: a column, or a row on a card whose fields run down the columns (scans._visit). The cells then go through
+for visit_number N: a column, or a row on a card whose fields run down the columns (scans.visit_of). The cells then go through
 corrections.import_phone with source "scan-bundle", so they land in studio/imports/ in the phone-corrections format (labels_imported.csv
 plus crops/<field>/<col>/<page>.png) and the writer is recorded for the card. One scan is one page ("ph-" + a hash of card and scan_id).
 Importing a bundle again after a grid improves cuts every cell again with the new grid: rows are keyed by (page, field, col), newest wins.
@@ -21,120 +21,121 @@ Label and status from `disposition` (status is the `status` column of labels_imp
     unchanged            label = final_value, pending (a reviewer still has to approve it); an empty final_value is a confirmed blank cell
     corrected            label = final_value, approved (a person corrected it in the app); with no final_value it counts as corrected_no_value
     corrected_no_value   no label, queued: corrections.label_queue lists these first
-    not_scanned          no label, unlabelled
+    model_null           no label, unlabelled (the SK left the field as it was, but the model read nothing for it: never a label)
+    not_in_telemetry     no label, unlabelled (the app never reported what the SK did with that field, or the scan is unmatched)
+An unchanged final_value that the export marks label_usable false, or that its field's checks warn about (labeling.check: a shape, range or
+more than labeling.MAX_DECIMALS decimals the card cannot hold, such as a model's 6.76), is not trusted as a label: the cell is queued for a
+person instead. The other per-field keys of the export (form_field_ids, vote_values, votes_agree) are not used here.
 A cell of the visit that the scan names no field for is written unlabelled. Training uses pending and approved labels; the audit gate
 (cards.labels(min_status="approved")) only approved ones.
 
-Skipped and counted: scans with matched false (`unmatched`: not cut, no labels taken), photos that do not align or do not cover the visit
-(`misaligned`), and single labels with a character their field cannot hold, longer than 40 characters, an unknown field key or disposition
-(`invalid_label`: that cell is not imported). Bangla digits are stored as 0-9. A scan record that is malformed is listed under `rejected`.
+Skipped and counted: scans with matched false (`unmatched`: the photo is not aligned or cut and no labels are taken, even when the scan
+names fields; the app could not place it on a card, so neither can its labels be trusted), scans whose `card` has no Studio template and no
+installed pack (`unknown_card`), photos that do not align or cover less than scans.MIN_COVER percent of the visit's cells (`misaligned`),
+and single labels with a character their field cannot hold, longer than labeling.MAX_LABEL characters, an unknown field key or disposition
+(`invalid_label`: that cell is not imported). Bangla digits are stored as 0-9. A scan record that is malformed (including a field entry
+whose key or disposition is not text, or whose final_value is not text, a number or null) is listed under `rejected`.
 
-Safety: the zip is read in memory, never extracted. A bundle with an absolute path, a drive letter, a backslash or `..` in any entry is
-refused whole, as is one over MAX_BUNDLE bytes, MAX_ENTRIES entries or MAX_PHOTO bytes per photo. Photos stay in the zip; only cell crops are
-written (studio/imports/ is gitignored and refused by tools/leakcheck.py).
+Safety: the zip is read in place, never extracted. A bundle with an absolute path, a drive letter, a backslash or `..` in any entry is
+refused whole (corrections.zip_members), as is one over MAX_BUNDLE bytes, MAX_ENTRIES entries or MAX_PHOTO bytes per photo. Photos stay in
+the zip; only cell crops are written (studio/imports/ is gitignored and refused by tools/leakcheck.py).
+
+HTTP (POST /api/import/scans, server.py): the zip as the body (application/zip) is streamed to an unnamed temporary file, up to
+MAX_HTTP_BUNDLE bytes; a multipart/form-data upload (field `bundle`) is parsed in memory, so it is held to the server's MAX_BODY like any
+other upload. Use the zip body, or the CLI, for a large bundle.
 
 CLI: python -m studio.import_scans <bundle.zip>
 """
-import hashlib, io, json, re, sys, zipfile
-from pathlib import Path, PurePosixPath
+import hashlib, io, json, re, sys, tempfile, zipfile
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import cv2
-import cards, cleanup, corrections, labeling, review, scans
+import cv2, numpy as np
+import cards, cleanup, corrections, gridconv, labeling, review, scans
 
 SOURCE = "scan-bundle"
 JSONL = "scans.jsonl"
-MAX_BUNDLE = 2 * 1024 ** 3            # bytes of zip (the CLI path; the HTTP route is capped by server.MAX_BODY first)
+MAX_BUNDLE = 2 * 1024 ** 3            # bytes of zip, however it arrives
+MAX_HTTP_BUNDLE = 512 * 1024 ** 2     # bytes of zip sent to the HTTP route as the body (server.py refuses a larger body before reading it)
+HTTP_CHUNK = 1024 ** 2                # bytes read from the request at a time while spooling it to disk
 MAX_SCANS = 5000
 MAX_ENTRIES = 2 * MAX_SCANS + 16      # scans.jsonl, one photo per scan, a little slack for folder entries
 MAX_PHOTO = 40 * 1024 ** 2
 MAX_JSONL = 64 * 1024 ** 2
-MIN_COVER = 0.9                       # share of the visit's cells the photo has to cover, else the scan counts as misaligned
 PHOTO = re.compile(r"^photos/([A-Za-z0-9][A-Za-z0-9-]{0,63})\.(jpg|jpeg|png|webp)$")
 SCAN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
-STATUS = {"unchanged": "pending", "corrected": "approved", "corrected_no_value": "queued", "not_scanned": "unlabelled"}
-LABELED = ("pending", "approved")
+STATUS = {"unchanged": corrections.PENDING, "corrected": corrections.APPROVED, "corrected_no_value": corrections.QUEUED, "model_null": corrections.UNLABELLED,
+          "not_in_telemetry": corrections.UNLABELLED}
 
 
 class BadBundle(ValueError):
     """The bundle as a whole is refused (unsafe or too large); nothing is imported."""
 
 
-def _unsafe(name):
-    p = PurePosixPath(name)
-    return name.startswith("/") or "\\" in name or re.match(r"^[A-Za-z]:", name) is not None or ".." in p.parts or "\x00" in name
-
-
 def open_bundle(src):
-    """src: the zip's bytes or a path. -> (ZipFile, {member name: ZipInfo}) after the safety checks in the module text."""
-    try:
-        if isinstance(src, (bytes, bytearray)):
-            if len(src) > MAX_BUNDLE: raise BadBundle(f"bundle is larger than {MAX_BUNDLE} bytes")
-            z = zipfile.ZipFile(io.BytesIO(src))
-        else:
-            if Path(src).stat().st_size > MAX_BUNDLE: raise BadBundle(f"bundle is larger than {MAX_BUNDLE} bytes")
-            z = zipfile.ZipFile(src)
-    except zipfile.BadZipFile:
-        raise BadBundle("not a zip file")
-    infos = z.infolist()
-    if len(infos) > MAX_ENTRIES: raise BadBundle(f"bundle has {len(infos)} entries (limit {MAX_ENTRIES})")
-    members = {}
-    for i in infos:
-        if _unsafe(i.filename): raise BadBundle(f"unsafe path in bundle: {i.filename[:80]!r}")
-        if i.is_dir(): continue
-        if i.file_size > (MAX_JSONL if i.filename == JSONL else MAX_PHOTO): raise BadBundle(f"{i.filename[:80]} is too large")
-        members[i.filename] = i
+    """src: the zip's bytes, a path, or a binary file open for reading. -> (ZipFile, {member name: ZipInfo}) after the safety checks in
+    the module text. Raises OSError when a path cannot be read."""
+    if isinstance(src, (bytes, bytearray)): size, src = len(src), io.BytesIO(src)
+    elif hasattr(src, "read"): size = src.seek(0, 2); src.seek(0)
+    else: size = Path(src).stat().st_size
+    if size > MAX_BUNDLE: raise BadBundle(f"bundle is larger than {MAX_BUNDLE} bytes")
+    try: z = zipfile.ZipFile(src)
+    except zipfile.BadZipFile: raise BadBundle("not a zip file")
+    try: members, unsafe = corrections.zip_members(z, MAX_ENTRIES, lambda name: MAX_JSONL if name == JSONL else MAX_PHOTO)
+    except ValueError as e: raise BadBundle(str(e))
+    if unsafe: raise BadBundle(f"unsafe path in bundle: {unsafe[0][:80]!r}")
     if JSONL not in members: raise BadBundle(f"no {JSONL} in the bundle")
     return z, members
 
 
 class Card:
-    """One bundle `card` (a pack id): what cleanup aligns and cuts with, the pack version written with each cell, and the fields."""
+    """One bundle `card` (a pack id): what cleanup aligns and cuts with, the pack version written with each cell, and every grid field.
+    Raises LookupError when there is neither a Studio template nor an installed pack for it."""
     def __init__(self, pack_id):
-        studio = corrections.card_for_pack(pack_id)
+        studio = cards.card_for_pack(pack_id)
         if studio not in (None, cards.LEGACY) and cards.template_version(studio) is not None:
-            self.target = scans.target(studio); self.version = self.target.version
-            self.fields = {f["key"]: f for f in cards.fields(studio)}
+            self.target = scans.target(studio); known = {f["key"]: f for f in cards.fields(studio)}
         else:
-            versions = cards.pack_versions(pack_id)
-            if not versions: raise LookupError(f"no Studio template and no installed pack for card {pack_id!r}")
-            self.target = cleanup.load_pack(cards.PACKS / f"{pack_id}_v{versions[-1]}.cardpack"); self.version = self.target.version
-            self.fields = {k: {"key": k, "kind": f["kind"], "range": f.get("range")} for k, f in self.target.spec.items()}
-        self.pack_id = pack_id
+            newest = cards.newest_pack(pack_id)
+            if newest is None: raise LookupError(f"no Studio template and no installed pack for card {pack_id!r}")
+            self.target = cleanup.load_pack(newest); known = {k: {"key": k, "kind": f["kind"], "range": f.get("range")} for k, f in self.target.spec.items()}
+        self.fields = {k: known.get(k, {"key": k, "kind": cards.DEFAULT_KIND, "range": None}) for k in gridconv.field_names(self.target.grid)}
+        self.version, self.pack_id = self.target.version, pack_id
 
     def visit_cells(self, bgr, visit):
-        """Align a photo and cut the cells of one visit. -> {field: crop}, or a reason the photo is misaligned (str)."""
+        """Align a photo and cut the cells of one visit (the scans.py steps). -> {field: crop}, None when the card has no such visit,
+        or the reason the photo is misaligned (str)."""
         bgr = scans.downscale(bgr)
-        H, inliers, bad = cleanup.align(bgr, self.target)
-        if H is None or bad or inliers < scans.MIN_INLIERS: return bad or f"only {inliers} matching features, needs {scans.MIN_INLIERS}"
+        H, _, why = scans.align_checked(bgr, self.target)
+        if why: return why
         aligned, covered = cleanup.warp(bgr, H, self.target)
-        cells = {f: crop for ri, c, f, crop in cleanup.cut_cells(aligned, self.target, "none") if scans._visit(self.target, ri, c) == visit}
+        cells = scans.visit_cells(aligned, self.target, visit)
         if not cells: return None
-        cover = [float((m != 0).mean()) for ri, c, f, m in cleanup.cut_cells(covered, self.target, "none") if scans._visit(self.target, ri, c) == visit]
-        if sum(cover) / len(cover) < MIN_COVER: return f"the photo does not cover visit {visit}"
+        mask = np.concatenate([m.ravel() for m in scans.visit_cells(covered, self.target, visit).values()])
+        if scans.coverage(mask) < scans.MIN_COVER: return f"the photo does not cover visit {visit}"
         return cells
-
-
-def label_for(field, value):
-    """The label a final value becomes: Bangla digits as 0-9, spaces collapsed. Raises ValueError when the field cannot hold it."""
-    v = labeling.normalize(value if isinstance(value, str) else "" if value is None else str(value))
-    if len(v) > corrections.MAX_LABEL: raise ValueError(f"longer than {corrections.MAX_LABEL} characters")
-    if v:
-        err, _ = labeling.check(field, v)
-        if err: raise ValueError(err)
-    return v
 
 
 def _cell(field, entry):
     """(label, status) for one bundle field entry (None: the scan names no such field). Raises ValueError for an invalid label."""
-    if entry is None: return "", "unlabelled"
+    if entry is None: return "", corrections.UNLABELLED
     disp = entry.get("disposition")
-    if disp not in STATUS: raise ValueError(f"unknown disposition {str(disp)[:24]!r}")
-    if disp in ("corrected_no_value", "not_scanned"): return "", STATUS[disp]
-    label = label_for(field, entry.get("final_value"))
+    if disp not in STATUS: raise ValueError(f"unknown disposition {disp[:24]!r}")
+    if STATUS[disp] in corrections.NO_LABEL: return "", STATUS[disp]
+    value = entry.get("final_value")
+    label, warning = labeling.validate(field, "" if value is None else value)
+    if label and STATUS[disp] == corrections.PENDING and (warning or entry.get("label_usable") is False): return "", corrections.QUEUED
     if label: return label, STATUS[disp]
-    return "", ("blank" if disp == "unchanged" else "queued")
+    return "", (corrections.BLANK if STATUS[disp] == corrections.PENDING else corrections.QUEUED)
+
+
+def _field_entry(e):
+    """Check one entry of a record's `fields`. Raises ValueError when its key or disposition is not text or its final_value is not text, a number or null."""
+    if not isinstance(e, dict): raise ValueError("fields must be a list of objects")
+    if not isinstance(e.get("key"), str) or not isinstance(e.get("disposition"), str): raise ValueError("a field's key and disposition must be text")
+    v = e.get("final_value")
+    if v is not None and (isinstance(v, bool) or not isinstance(v, (str, int, float))): raise ValueError("a field's final_value must be text, a number or null")
 
 
 def _record(rec):
@@ -146,7 +147,8 @@ def _record(rec):
     if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 99: raise ValueError("visit_number must be 1 to 99")
     w = rec.get("writer") or ""
     if w and not cards.WRITER.match(str(w)): raise ValueError("writer must be a code (letters, digits, _ or -, at most 24), not a name")
-    if not isinstance(rec.get("fields", []), list) or not all(isinstance(f, dict) for f in rec.get("fields", [])): raise ValueError("fields must be a list of objects")
+    if not isinstance(rec.get("fields", []), list): raise ValueError("fields must be a list of objects")
+    for e in rec.get("fields", []): _field_entry(e)
     if not isinstance(rec.get("matched"), bool): raise ValueError("matched must be true or false")
     return rec
 
@@ -155,7 +157,7 @@ class _Import:
     """One import run: the counts, the cards met so far, and the cells waiting for the corrections writer."""
     def __init__(self, scans_total):
         self.out = {"scans": scans_total, "matched": 0, "cells_written": 0, "queued_first": 0,
-                    "skipped": {"misaligned": 0, "invalid_label": 0, "unmatched": 0}, "rejected": []}
+                    "skipped": {"misaligned": 0, "invalid_label": 0, "unmatched": 0, "unknown_card": 0}, "rejected": []}
         self.cards, self.packs, self.recs, self.crops = {}, set(), [], {}
 
     def reject(self, line, sid, reason, count=None):
@@ -163,25 +165,28 @@ class _Import:
         self.out["rejected"].append({"line": line, "scan_id": sid, "reason": reason})
 
     def card(self, pack_id):
-        if pack_id not in self.cards: self.cards[pack_id] = Card(pack_id)
+        """The Card for a pack id, or the LookupError it raised: either is looked up once per import."""
+        if pack_id not in self.cards:
+            try: self.cards[pack_id] = Card(pack_id)
+            except LookupError as e: self.cards[pack_id] = e
         return self.cards[pack_id]
 
     def scan(self, n, rec, photo):
         """Cut one matched scan's visit and queue its cells. photo: the photo's bytes."""
         sid, visit = rec["scan_id"], f"c{rec['visit_number']}"
-        try: card = self.card(rec["card"])
-        except LookupError as e: return self.reject(n, sid, str(e), "misaligned")
+        card = self.card(rec["card"])
+        if isinstance(card, LookupError): return self.reject(n, sid, str(card), "unknown_card")
         cells = card.visit_cells(next(scans.pages_from(photo)), visit)
         if cells is None: return self.reject(n, sid, f"visit {rec['visit_number']} is not on the {card.pack_id} card")
         if isinstance(cells, str): return self.reject(n, sid, f"misaligned: {cells}", "misaligned")
         entries = {}
         for e in rec.get("fields", []):
-            if e.get("key") in cells: entries[e["key"]] = e
-            else: self.reject(n, sid, f"field {str(e.get('key'))[:40]!r} is not on the card", "invalid_label")
+            if e["key"] in cells: entries[e["key"]] = e
+            else: self.reject(n, sid, f"field {e['key'][:40]!r} is not on the card", "invalid_label")
         page_key = hashlib.sha256(f"{card.pack_id}:{sid}".encode()).hexdigest()[:16]
         recs, crops = [], {}
         for field, crop in cells.items():
-            try: label, status = _cell(card.fields.get(field, {"key": field, "kind": "text", "range": None}), entries.get(field))
+            try: label, status = _cell(card.fields[field], entries.get(field))
             except ValueError as e:
                 self.reject(n, sid, f"{field}: {e}", "invalid_label"); continue
             name = f"{page_key}_{field}_{visit}.png"; crops[f"crops/{name}"] = cv2.imencode(".png", crop)[1].tobytes()
@@ -198,13 +203,14 @@ class _Import:
         rep = corrections.import_phone(mem.__getitem__, set(mem), source=SOURCE)
         refused = {b["line"] for b in rep["rejected"]}
         self.out["cells_written"] += rep["imported"]
-        self.out["queued_first"] += sum(r["status"] == "queued" for i, r in enumerate(self.recs, 1) if i not in refused)
+        self.out["queued_first"] += sum(r["status"] == corrections.QUEUED for i, r in enumerate(self.recs, 1) if i not in refused)
         for b in rep["rejected"]: self.reject(None, None, f"cell refused by the corrections writer: {b['reason']}")
         self.recs, self.crops = [], {}
 
 
 def import_bundle(src):
-    """Import a bundle (bytes or a path). -> {scans, matched, cells_written, queued_first, skipped: {misaligned, invalid_label, unmatched}, rejected}.
+    """Import a bundle (bytes, a path or an open binary file). -> {scans, matched, cells_written, queued_first,
+    skipped: {misaligned, invalid_label, unmatched, unknown_card}, rejected}.
     rejected: [{line, scan_id, reason}]: each scan that was not imported and each cell that was refused, with the reason.
     Raises BadBundle when the bundle as a whole is refused."""
     z, members = open_bundle(src)
@@ -228,14 +234,32 @@ def import_bundle(src):
     return run.out
 
 
+def import_stream(fh, size):
+    """Import a bundle of `size` bytes read from a stream (the HTTP request body), spooled to an unnamed temporary file so it is never held
+    in memory whole. Raises BadBundle when size is over MAX_HTTP_BUNDLE or the stream ends early."""
+    if size > MAX_HTTP_BUNDLE: raise BadBundle(f"bundle is larger than {MAX_HTTP_BUNDLE} bytes: use the CLI")
+    with tempfile.TemporaryFile() as tmp:
+        left = size
+        while left:
+            chunk = fh.read(min(HTTP_CHUNK, left))
+            if not chunk: raise BadBundle("the upload ended early")
+            tmp.write(chunk); left -= len(chunk)
+        return import_bundle(tmp)
+
+
 def _sync_review(pack_id):
     """Bring the card's review.csv up to date (approved imports enter as approved) when the card already has one. A card without
     one is left to review.migrate, which honours the imported statuses too."""
-    card = corrections.card_for_pack(pack_id)
-    if card is not None and review._path(card).exists(): review.sync(card)
+    card = cards.card_for_pack(pack_id)
+    if card is not None and review.exists(card): review.sync(card)
+
+
+def main(argv):
+    """CLI: import the bundle named in argv and print the report. Exits with a message (non-zero) when the bundle is refused or unreadable."""
+    if len(argv) != 1: sys.exit(__doc__.split("CLI:")[1].strip())
+    try: print(json.dumps(import_bundle(Path(argv[0])), indent=1))
+    except (BadBundle, OSError) as e: sys.exit(f"refused: {e}")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2: sys.exit(__doc__.split("CLI:")[1].strip())
-    try: print(json.dumps(import_bundle(Path(sys.argv[1])), indent=1))
-    except BadBundle as e: sys.exit(f"refused: {e}")
+    main(sys.argv[1:])

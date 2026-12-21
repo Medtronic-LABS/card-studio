@@ -3,7 +3,7 @@
  "info": {
   "title": "Card Studio local API",
   "version": "1",
-  "description": "Local only (127.0.0.1). Generated from studio/server.py by tools/gen_openapi.py; request and response bodies are not modelled. Cross-site requests are refused, so use this page from the studio's own origin."
+  "description": "Local only (127.0.0.1). Generated from studio/server.py by tools/gen_openapi.py; request and response bodies are not modelled, except for the routes in its DOCS table. Cross-site requests are refused, so use this page from the studio's own origin."
  },
  "paths": {
   "/api/analyze": {
@@ -1827,26 +1827,98 @@
     "parameters": [],
     "responses": {
      "200": {
-      "description": "OK",
+      "description": "What was imported, skipped and rejected",
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "type": "object",
+         "properties": {
+          "scans": {
+           "type": "integer"
+          },
+          "matched": {
+           "type": "integer"
+          },
+          "cells_written": {
+           "type": "integer"
+          },
+          "queued_first": {
+           "type": "integer"
+          },
+          "skipped": {
+           "type": "object",
+           "properties": {
+            "misaligned": {
+             "type": "integer"
+            },
+            "invalid_label": {
+             "type": "integer"
+            },
+            "unmatched": {
+             "type": "integer"
+            },
+            "unknown_card": {
+             "type": "integer"
+            }
+           }
+          },
+          "rejected": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "line": {
+              "type": "integer",
+              "nullable": true
+             },
+             "scan_id": {
+              "type": "string",
+              "nullable": true
+             },
+             "reason": {
+              "type": "string"
+             }
+            }
+           }
+          }
+         }
+        }
        }
       }
      },
-     "4XX": {
-      "description": "Refused or invalid: {\"error\": message}"
+     "400": {
+      "description": "The bundle was refused whole (unsafe path, too many entries, a member too large, not a zip, no scans.jsonl): {\"error\": message}"
+     },
+     "413": {
+      "description": "The body is over the route's limit: {\"error\": message}"
      }
     },
     "requestBody": {
+     "required": true,
      "content": {
-      "application/json": {
+      "application/zip": {
        "schema": {
-        "type": "object"
+        "type": "string",
+        "format": "binary"
+       }
+      },
+      "multipart/form-data": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "bundle"
+        ],
+        "properties": {
+         "bundle": {
+          "type": "string",
+          "format": "binary"
+         }
+        }
        }
       }
      }
-    }
+    },
+    "description": "Import a card-scan bundle (studio/import_scans.py). Send the zip as the body (application/zip: streamed to a temporary file, up to import_scans.MAX_HTTP_BUNDLE bytes) or as the multipart field `bundle` (parsed in memory, up to server.MAX_BODY bytes). Use the CLI (python -m studio.import_scans) for a larger bundle."
    }
   },
   "/api/import/summary": {

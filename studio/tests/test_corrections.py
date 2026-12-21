@@ -82,6 +82,16 @@ class Phone(Base):
         self.assertEqual({p for p in HERE.parent.glob("work/*.csv")}, before)
         self.assertFalse((Path(self.tmp.name) / "evil.txt").exists())
 
+    def test_zip_checks_are_shared_with_the_bundle_importer(self):
+        self.assertTrue(all(C.unsafe_name(n) for n in ("../x", "a/../../x", "/etc/x", "C:/x", "a\\b", "a\x00b")))
+        self.assertFalse(C.unsafe_name("crops/c1.png"))
+        old = C.MAX_ZIP_ENTRIES
+        try:
+            C.MAX_ZIP_ENTRIES = 1
+            with self.assertRaises(ValueError): C.import_phone_zip(zip_of([rec(1)]))
+        finally: C.MAX_ZIP_ENTRIES = old
+        with self.assertRaises(ValueError): C.import_phone_zip(zip_of([rec(1)], crops={"c1.png": PNG + b"x" * C.MAX_ZIP_MEMBER}))
+
     def test_folder_import(self):
         d = Path(self.tmp.name) / "pulled"; (d / "crops").mkdir(parents=True)
         (d / "corrections.jsonl").write_text(json.dumps(rec(1)) + "\n"); (d / "crops" / "c1.png").write_bytes(PNG)

@@ -22,6 +22,7 @@ COLS = ["page", "row", "col", "label", "note", "how", "suggested"]
 SURE = 0.8          # a suggestion at least this confident, from a reader trained on this card, is put in the box to confirm; otherwise it is only shown
 NOTES = ("", "blank", "unreadable")
 MAX_LABEL = 40
+MAX_DECIMALS = 1                                 # no card field is written with more than one decimal (numfix.DECIMAL lists those with one)
 BN2EN = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 SHAPE = {"number": (re.compile(r"^\d+(\.\d+)?$"), "a number like 57 or 9.6"),
          "date": (re.compile(r"^\d{1,2}[./]\d{1,2}[./]\d{2}(\d{2})?$"), "day, month, year like 22/2/26"),
@@ -72,12 +73,24 @@ def check(field, label):
     shape = SHAPE.get(field["kind"])
     if shape and not shape[0].match(label) and not (field["kind"] != "mark" and label == "-"):
         return None, f"does not look like {shape[1]}"
+    if field["kind"] == "number" and shape[0].match(label) and len(label.partition(".")[2]) > MAX_DECIMALS:
+        return None, f"more than {MAX_DECIMALS} decimal: a card value is written with at most {MAX_DECIMALS}"
     if field["kind"] == "number" and field.get("range") and shape[0].match(label) and not field["range"][0] <= float(label) <= field["range"][1]:
         return None, f"outside the expected range {field['range'][0]:g} to {field['range'][1]:g}"
     if field["kind"] == "date" and shape[0].match(label):
         d, mo = (int(x) for x in re.split(r"[./]", label)[:2])
         if not (1 <= d <= 31 and 1 <= mo <= 12): return None, "not a real day and month"
     return None, None
+
+
+def validate(field, raw):
+    """The label `raw` becomes for this field ({key, kind, range}): Bangla digits as 0-9, spaces collapsed. -> (label, warning or None);
+    an empty label has no warning. Raises ValueError when it is longer than MAX_LABEL or has a character the field cannot hold."""
+    label = normalize(raw)
+    if len(label) > MAX_LABEL: raise ValueError(f"label is longer than {MAX_LABEL} characters")
+    err, warn = check(field, label) if label else (None, None)
+    if err: raise ValueError(err)
+    return label, warn
 
 
 def overview(card):
@@ -144,11 +157,8 @@ def save(card, page, field, visit, label="", note="", confirm=False, how=None):
     if field not in fl: raise KeyError("no such field")
     if (page, field, visit) not in _cells(card): raise KeyError("no such cell")
     if note not in NOTES: raise ValueError("note must be empty, blank or unreadable")
-    label = "" if note else normalize(label)
+    label, warn = ("", None) if note else validate(fl[field], label)
     if not note and not label: raise ValueError("type what the cell says, or mark it blank or unreadable")
-    if len(label) > MAX_LABEL: raise ValueError(f"label is longer than {MAX_LABEL} characters")
-    err, warn = check(fl[field], label) if label else (None, None)
-    if err: raise ValueError(err)
     if label and not warn and fl[field].get("layout", "single") != "single":
         import subcells
         if subcells.split_label(fl[field]["layout"], label) is None:

@@ -1,6 +1,7 @@
 """Page-level card-scan bundles (import_scans.py): cut the visit's cells, labels and statuses from dispositions, skips, safety.
 Drawn cards only (test_scans.draw_card): no patient data, no real photos. Run: python -m unittest discover -s tests"""
-import http.client, io, json, sys, tempfile, threading, unittest, zipfile
+import contextlib, http.client, io, json, sys, tempfile, threading, unittest, zipfile
+from unittest import mock
 from pathlib import Path
 import cv2, numpy as np
 HERE = Path(__file__).resolve().parents[1]
@@ -10,6 +11,7 @@ from test_scans import draw_card, fill, COLS
 
 CARD = "ncd_brac"
 KEYS = ["visit_date", "weight_kg", "bp", "eye_exam", "note"]          # the drawn card's five rows, renamed to real field keys
+SKIPPED_NONE = {"misaligned": 0, "invalid_label": 0, "unmatched": 0, "unknown_card": 0}
 KINDS = {"visit_date": "date", "weight_kg": "number", "bp": "bp", "eye_exam": "mark", "note": "text"}
 
 
@@ -59,10 +61,10 @@ class Base(unittest.TestCase):
 
 class Import(Base):
     def test_happy_path_writes_the_visit_cells_with_pack_col_writer_and_labels(self):
-        fields = [f("weight_kg", "unchanged", "52"), f("bp", "corrected", "120/70", "120/79"), f("eye_exam", "corrected_no_value"), f("visit_date", "not_scanned")]
+        fields = [f("weight_kg", "unchanged", "52"), f("bp", "corrected", "120/70", "120/79"), f("eye_exam", "corrected_no_value"), f("visit_date", "not_in_telemetry")]
         rep = I.import_bundle(bundle([scan(fields=fields)], {"photos/scan-0001.jpg": self.photo()}))
         self.assertEqual({k: rep[k] for k in ("scans", "matched", "cells_written", "queued_first", "skipped")},
-                         {"scans": 1, "matched": 1, "cells_written": 5, "queued_first": 1, "skipped": {"misaligned": 0, "invalid_label": 0, "unmatched": 0}}, rep)
+                         {"scans": 1, "matched": 1, "cells_written": 5, "queued_first": 1, "skipped": SKIPPED_NONE}, rep)
         rows = self.rows(); self.assertEqual(set(rows), set(KEYS))
         for r in rows.values():
             self.assertEqual((r["col"], r["pack"], r["pack_version"], r["source"], r["created"]), ("c2", CARD, "1", "scan-bundle", "2026-01-02"))
@@ -81,7 +83,7 @@ class Import(Base):
         self.assertTrue(np.array_equal(mine, theirs))
 
     def test_queue_lists_corrected_no_value_first(self):
-        I.import_bundle(bundle([scan(fields=[f("visit_date", "not_scanned"), f("note", "corrected_no_value"), f("bp", "corrected", "")])], {"photos/scan-0001.jpg": self.photo()}))
+        I.import_bundle(bundle([scan(fields=[f("visit_date", "not_in_telemetry"), f("note", "corrected_no_value"), f("bp", "corrected", "")])], {"photos/scan-0001.jpg": self.photo()}))
         q = corrections.label_queue()
         self.assertEqual([(c["field"], c["status"]) for c in q][:2], [("bp", "queued"), ("note", "queued")])
         self.assertEqual({c["status"] for c in q[2:]}, {"unlabelled"})
@@ -126,7 +128,51 @@ class Import(Base):
         recs = [dict(scan(), card="no_such_card"), dict(scan("scan-0002"), visit_number=0), dict(scan("scan-0003"), writer="A Person Name"),
                 dict(scan("scan-0004"), visit_number=9), scan("scan-0005")]
         rep = I.import_bundle(bundle(recs, {f"photos/scan-000{i}.jpg": self.photo() for i in (1, 2, 3, 4)}))
-        self.assertEqual((rep["matched"], rep["skipped"]["misaligned"], rep["cells_written"], len(rep["rejected"])), (3, 1, 0, 5), rep["rejected"])
+        self.assertEqual((rep["matched"], rep["skipped"]["unknown_card"], rep["skipped"]["misaligned"], rep["cells_written"], len(rep["rejected"])), (3, 1, 0, 0, 5), rep["rejected"])
+
+    def test_an_unknown_card_is_counted_apart_and_looked_up_once(self):
+        recs = [dict(scan(), card="no_such_card"), dict(scan("scan-0002"), card="no_such_card"), scan("scan-0003")]
+        with mock.patch.object(I, "Card", wraps=I.Card) as made:
+            rep = I.import_bundle(bundle(recs, {f"photos/scan-000{i}.jpg": self.photo() for i in (1, 2, 3)}))
+        self.assertEqual((rep["skipped"]["unknown_card"], rep["skipped"]["misaligned"], rep["cells_written"]), (2, 0, 5), rep["rejected"])
+        self.assertEqual(sorted(c.args[0] for c in made.call_args_list), [CARD, "no_such_card"])
+
+    def test_unchanged_with_an_empty_final_value_is_a_confirmed_blank(self):
+        I.import_bundle(bundle([scan(fields=[f("weight_kg", "unchanged", ""), f("bp", "unchanged", None)])], {"photos/scan-0001.jpg": self.photo()}))
+        self.assertEqual({k: (self.rows()[k]["label"], self.rows()[k]["status"]) for k in ("weight_kg", "bp")}, {"weight_kg": ("", "blank"), "bp": ("", "blank")})
+        self.assertNotIn("weight_kg", [c["field"] for c in corrections.label_queue()])
+
+    def test_an_unchanged_model_value_the_card_cannot_hold_is_queued_not_labelled(self):
+        I.import_bundle(bundle([scan(fields=[f("weight_kg", "unchanged", "52.75"), f("bp", "unchanged", "120/70")])], {"photos/scan-0001.jpg": self.photo()}))
+        rows = self.rows()
+        self.assertEqual({k: (rows[k]["label"], rows[k]["status"]) for k in ("weight_kg", "bp")}, {"weight_kg": ("", "queued"), "bp": ("120/70", "pending")})
+        self.assertIn("weight_kg", [c["field"] for c in corrections.label_queue()])
+
+    def test_not_in_telemetry_and_model_null_are_unlabelled(self):
+        I.import_bundle(bundle([scan(fields=[f("weight_kg", "not_in_telemetry", "52"), f("bp", "model_null")])], {"photos/scan-0001.jpg": self.photo()}))
+        self.assertEqual({k: (self.rows()[k]["label"], self.rows()[k]["status"]) for k in ("weight_kg", "bp")},
+                         {"weight_kg": ("", "unlabelled"), "bp": ("", "unlabelled")})
+
+    def test_an_unchanged_value_the_export_marks_unusable_is_queued(self):
+        I.import_bundle(bundle([scan(fields=[{**f("weight_kg", "unchanged", "52"), "label_usable": False}, {**f("bp", "unchanged", "120/70"), "label_usable": True}])],
+                               {"photos/scan-0001.jpg": self.photo()}))
+        self.assertEqual({k: (self.rows()[k]["label"], self.rows()[k]["status"]) for k in ("weight_kg", "bp")},
+                         {"weight_kg": ("", "queued"), "bp": ("120/70", "pending")})
+
+    def test_malformed_field_entries_reject_the_scan_not_the_import(self):
+        for bad in ({"key": ["bp"], "disposition": "unchanged", "final_value": "1"}, {"key": "bp", "disposition": {"x": 1}, "final_value": "1"},
+                    {"key": "bp", "disposition": "unchanged", "final_value": ["1"]}):
+            with self.subTest(bad=bad):
+                rep = I.import_bundle(bundle([scan(fields=[bad]), scan("scan-0002")], {"photos/scan-0001.jpg": self.photo(), "photos/scan-0002.jpg": self.photo(seed=2)}))
+                self.assertEqual((rep["matched"], rep["cells_written"]), (1, 5), rep["rejected"])
+                self.assertEqual([r["scan_id"] for r in rep["rejected"]], [None], rep["rejected"])
+
+    def test_more_cells_than_one_corrections_batch_are_written_in_batches(self):
+        recs = [scan(f"scan-000{i}", fields=[f("bp", "corrected_no_value")]) for i in (1, 2, 3)]
+        with mock.patch.object(corrections, "MAX_RECORDS", 6), mock.patch.object(corrections, "import_phone", wraps=corrections.import_phone) as writer:
+            rep = I.import_bundle(bundle(recs, {f"photos/scan-000{i}.jpg": self.photo(seed=i) for i in (1, 2, 3)}))
+        self.assertEqual((writer.call_count, rep["cells_written"], rep["queued_first"], rep["rejected"]), (3, 15, 3, []))
+        self.assertEqual(len({r["page"] for r in corrections.read_imported()}), 3)
 
     def test_reimport_is_idempotent(self):
         b = bundle([scan(fields=[f("bp", "corrected", "120/70")])], {"photos/scan-0001.jpg": self.photo()})
@@ -157,6 +203,21 @@ class Safety(Base):
         self.assertEqual((rep["cells_written"], len(rep["rejected"])), (0, 1))
 
 
+class Cli(Base):
+    def test_a_bundle_file_is_imported_and_the_report_printed(self):
+        p = Path(self.tmp.name) / "bundle.zip"; p.write_bytes(bundle([scan(fields=[f("bp", "corrected", "120/70")])], {"photos/scan-0001.jpg": self.photo()}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out): I.main([str(p)])
+        self.assertEqual(json.loads(out.getvalue())["cells_written"], 5)
+
+    def test_a_missing_or_refused_file_exits_non_zero_with_a_message(self):
+        for p in (Path(self.tmp.name) / "no_such.zip", Path(self.tmp.name)):
+            with self.subTest(p=p), self.assertRaises(SystemExit) as e: I.main([str(p)])
+            self.assertIsInstance(e.exception.code, str); self.assertTrue(e.exception.code.startswith("refused:"), e.exception.code)
+        with self.assertRaises(SystemExit) as e: I.main([])
+        self.assertIn("import_scans", str(e.exception.code))
+
+
 def _zip(members):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
@@ -181,7 +242,22 @@ class Endpoint(Base):
         b = bundle([scan(fields=[f("bp", "corrected", "120/70")])], {"photos/scan-0001.jpg": self.photo()})
         form = (b"--XyZ\r\nContent-Disposition: form-data; name=\"bundle\"; filename=\"bundle.zip\"\r\nContent-Type: application/zip\r\n\r\n" + b + b"\r\n--XyZ--\r\n")
         st, r = self.post(form, "multipart/form-data; boundary=XyZ")
-        self.assertEqual((st, r["cells_written"], r["skipped"]), (200, 5, {"misaligned": 0, "invalid_label": 0, "unmatched": 0}), r)
+        self.assertEqual((st, r["cells_written"], r["skipped"]), (200, 5, SKIPPED_NONE), r)
+
+    def test_the_zip_as_the_body_is_streamed_and_has_its_own_cap(self):
+        b = bundle([scan(fields=[f("bp", "corrected", "120/70")])], {"photos/scan-0001.jpg": self.photo()})
+        self.assertGreater(I.MAX_HTTP_BUNDLE, server.MAX_BODY)
+        st, r = self.post(b, "application/zip"); self.assertEqual((st, r["cells_written"]), (200, 5), r)
+        with mock.patch.object(I, "MAX_HTTP_BUNDLE", len(b) - 1):
+            st, r = self.post(b, "application/zip")
+        self.assertEqual(st, 413, r)
+
+    def test_the_api_spec_documents_the_bundle_upload_and_every_report_key(self):
+        op = json.loads((HERE / "static" / "openapi.json").read_text())["paths"]["/api/import/scans"]["post"]
+        self.assertEqual(set(op["requestBody"]["content"]), {"application/zip", "multipart/form-data"})
+        props = op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+        rep = I.import_bundle(bundle([scan()], {"photos/scan-0001.jpg": self.photo()}))
+        self.assertEqual((set(props), set(props["skipped"]["properties"])), (set(rep), set(rep["skipped"])))
 
     def test_refused_bundle_is_a_400(self):
         st, r = self.post(_zip({"scans.jsonl": b"", "../x": b"x"}), "application/zip")

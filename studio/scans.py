@@ -31,6 +31,7 @@ from idtest import _sift
 
 AUTO = "auto"
 MIN_INLIERS, CHECK_BELOW, MARGIN = 40, 100, 2.0     # floor (the packs' match.min_inliers); below CHECK_BELOW a person should look; auto: best must beat the runner-up by MARGIN
+MIN_COVER = 90         # percent of the card (scans.add: below it a scan is `check`) or of a visit's cells (import_scans: below it, misaligned) a scan must cover
 MAX_SIDE, MAX_PDF_PAGES, PDF_DPI = 3000, 200, 200
 BLANK_MIN, BLANK_SCANS, PRINT_BELOW = 5, 25, 170      # scans needed for / used in the blank-card estimate; blank-card pixels darker than this are print
 EXT = {".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic", ".heif", ".pdf"}
@@ -87,13 +88,22 @@ def downscale(bgr):
     return cv2.resize(bgr, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else bgr
 
 
+def align_checked(bgr, t):
+    """Align a (downscaled) scan to target t. -> (H, inliers, why): why is None when the scan matches (a sane outline and at least
+    MIN_INLIERS matching features), else the reason it does not."""
+    H, inl, bad = cleanup.align(bgr, t)
+    return H, inl, bad or (f"only {inl} matching features, needs {MIN_INLIERS}" if inl < MIN_INLIERS else None)
+
+
+def coverage(covered):
+    """Percent of a warped scan's coverage mask (cleanup.warp) that the scan covers, to one decimal; compare with MIN_COVER."""
+    return round(100.0 * float((covered != 0).mean()), 1)
+
+
 def identify(bgr, among):
     """Score a scan against each target. -> (best target or None, H, tried). `tried` = [{card, inliers, why}] best first; the winner needs
     MIN_INLIERS, a sane outline, and (when there is a runner-up) MARGIN times the runner-up's inliers."""
-    res = []
-    for t in among:
-        H, inl, bad = cleanup.align(bgr, t)
-        res.append((t, H, inl, bad or (f"only {inl} matching features, needs {MIN_INLIERS}" if inl < MIN_INLIERS else None)))
+    res = [(t, *align_checked(bgr, t)) for t in among]
     res.sort(key=lambda r: -r[2])
     tried = [{"card": t.card, "inliers": inl, "why": why} for t, _, inl, why in res]
     if not res or res[0][3] is not None: return None, None, tried
@@ -114,8 +124,14 @@ def _write(card, name, cols, rows):
         w = csv.DictWriter(fh, cols); w.writeheader(); w.writerows(rows)
 
 
-def _visit(t, ri, c):
-    return f"c{(ri if t.grid.get('axis') == 'columns' else c) + 1}"        # a visit is a column, or a row when the fields run down the columns
+def visit_of(t, ri, c):
+    """The visit (c1..cN) of grid cell (row ri, column c): a column, or a row when the fields run down the columns."""
+    return f"c{(ri if t.grid.get('axis') == 'columns' else c) + 1}"
+
+
+def visit_cells(img, t, visit):
+    """{field: crop} of one visit's cells of an image warped onto target t (an aligned scan, or its coverage mask)."""
+    return {field: crop for ri, c, field, crop in cleanup.cut_cells(img, t, "none") if visit_of(t, ri, c) == visit}
 
 
 def _blank(t):
@@ -125,7 +141,7 @@ def _blank(t):
 
 
 def _blank_cells(t, blank):
-    return {} if blank is None else {(field, _visit(t, ri, c)): crop for ri, c, field, crop in cleanup.cut_cells(blank, t, "none")}
+    return {} if blank is None else {(field, visit_of(t, ri, c)): crop for ri, c, field, crop in cleanup.cut_cells(blank, t, "none")}
 
 
 def _has_ink(t, crop, blank_crop=None):
@@ -139,7 +155,7 @@ def _cut(t, page, aligned):
     """Write every cell crop of one aligned scan. -> cells.csv rows."""
     root = cards.crops_dir(t.card); cols = len(t.grid["col_lines_top"]) - 1; out = []; bl = _blank_cells(t, _blank(t))
     for ri, c, field, crop in cleanup.cut_cells(aligned, t, "none"):
-        visit = _visit(t, ri, c)
+        visit = visit_of(t, ri, c)
         f = root / field / visit / f"{page}.png"; f.parent.mkdir(parents=True, exist_ok=True); cv2.imwrite(str(f), crop)
         out.append({"page": page, "row": field, "col": visit, "ink": int(_has_ink(t, crop, bl.get((field, visit))))})
     assert len(out) == len(t.grid["rows"]) * cols
@@ -177,8 +193,8 @@ def add(card, data: bytes, source="scan", writer=None):
                         "reason": (f"closest is {top['card']}: {top['why']}" if top else "no card to match against"), "cells": 0, "with_ink": 0, "tried": tried})
             continue
         aligned, covered = cleanup.warp(bgr, H, t); inl = tried[0]["inliers"]
-        cover = round(100.0 * float((covered != 0).mean()), 1)
-        status = "ok" if inl >= CHECK_BELOW and cover >= 90 else "check"
+        cover = coverage(covered)
+        status = "ok" if inl >= CHECK_BELOW and cover >= MIN_COVER else "check"
         why = "" if status == "ok" else (f"only {inl} matching features" if inl < CHECK_BELOW else f"the scan covers {cover}% of the card")
         with _lock:
             rows = _read(t.card, "scans.csv", SCAN_COLS); page = _page_id(t.card, src, sha, rows)
