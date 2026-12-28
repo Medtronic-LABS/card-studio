@@ -223,6 +223,14 @@ def _imported(card):
 SCAN_LABELS = ("approved", "all")          # which card-scan labels (corrections.SCAN_SOURCE) labels() returns
 
 
+def imported_crop(card, page, field, col):
+    """The stored crop of a cell that came with an import (phone correction, card-scan bundle: studio/imports/crops), or None. Looked up by
+    the cell's key among the card's imported rows, so no path is built from the arguments."""
+    for r, crop in _imported(card):
+        if (r["page"], r["row"], r["col"]) == (page, field, col) and crop and Path(crop).exists(): return Path(crop)
+    return None
+
+
 def labels(card, holdout=False, min_status=None, scan_labels="approved"):
     """-> (rows, problems). rows: [{page,row,col,label,crop}], sorted, one per cell, later sources win (labels.csv, labels_new.csv, imports).
     `anc` rows keep crop "" (the trainer reads work/crops) unless the crop was imported. Other cards carry the crop path and are checked:

@@ -86,6 +86,7 @@ A card-scan bundle (`studio/import_scans.py`) carries, per cell, the value the h
 - Every imported scan label arrives **pending**, with its origin (`unchanged` or `corrected`) kept beside it. Only a reviewer approves it (`studio/review.py`).
 - `cards.labels` returns a scan label only once it is approved, so training, cross-validation scores, the ship gate and comparisons leave unreviewed scan labels out.
 - `trainer.py --scan-labels all` trains on unreviewed scan labels too. Their reads go to `cv_predictions_unscored.json` and count in no score.
+- **Review** tab, "Card scans from the app": each waiting cell with its crop, what the app reported, the online model's reads, and this Studio's own reader's read (`studio/scan_review.py`). Cells whose reads disagree come first. The reviewer types what the card says and presses **Save and approve**; that label is kept if the same bundle is imported again.
 
 ## Card pack
 

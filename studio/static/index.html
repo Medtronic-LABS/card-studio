@@ -121,9 +121,11 @@ label{display:block;font-size:12px;color:var(--mut);margin-top:8px}.side input,.
   <h2>Review labels <span class="tag">approve, reject or flag before a label can train on; a rejected one never trains</span></h2>
   <div class="row"><label>Card <select id="rvcard" onchange="rvCard(this.value)"></select></label>
    <label>Show <select id="rvshow" onchange="rvShowSet(this.value)"><option value="needs_attention">Needs attention (pending + flagged)</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="all">All</option></select></label>
+   <label>Labels <select id="rvsource" onchange="rvSourceSet(this.value)"><option value="">All labels</option><option value="scan">Card scans from the app</option></select></label>
    <label>Reviewer <input id="rvreviewer" placeholder="initials, never a name" style="width:120px"></label>
    <button class="btn" onclick="rvMigrate()" title="one-time: seed review status for a card that has none yet, from what is already known">Seed from existing labels</button>
    <span class="tag" id="rvcount"></span></div>
+  <div class="tag" id="rvscannote" style="margin:6px 0"></div>
   <div id="rvlist" class="tag">loading…</div></div></div>
  <div class="view hide" id="v-train"><div class="card" id="bfcard"><h2>Before you train <span class="tag">what the labels, writers and test set mean for the result</span></h2><div id="bfbody" class="tag">loading…</div></div>
   <div class="card" id="gate"><h2>Train / Gate / Export <span class="tag">(one card type at a time, from its labeled cells)</span></h2><div id="gbody"></div></div>

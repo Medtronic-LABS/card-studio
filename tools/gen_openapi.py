@@ -20,7 +20,7 @@ DOCS = {     # (method, path): the request and response bodies of a route whose 
             "multipart/form-data": {"schema": {"type": "object", "required": ["bundle"], "properties": {"bundle": {"type": "string", "format": "binary"}}}}}},
         "responses": {"200": {"description": "What was imported, skipped and rejected", "content": {"application/json": {"schema": {
             "type": "object", "properties": {
-                "scans": _INT, "matched": _INT, "cells_written": _INT, "queued_first": _INT,
+                "scans": _INT, "matched": _INT, "cells_written": _INT, "queued_first": _INT, "kept_reviewed": _INT,
                 "skipped": {"type": "object", "properties": {k: _INT for k in ("misaligned", "invalid_label", "unmatched", "unknown_card")}},
                 "rejected": {"type": "array", "items": {"type": "object", "properties": {
                     "line": {"type": "integer", "nullable": True}, "scan_id": {"type": "string", "nullable": True}, "reason": {"type": "string"}}}}}}}}},

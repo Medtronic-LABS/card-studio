@@ -5,7 +5,7 @@ The bundle is a zip:
                                   "photo" ("photos/<scan_id>.<ext>"), "captured_on", "writer" (a code such as W07, never a name),
                                   "card_recognised", "matched", "fields": [{"key", "model_value", "disposition", "final_value"}], "raw"}
     photos/<scan_id>.<jpg|png|webp>   the photo as taken
-`raw`, `model_value` and `card_recognised` are not used here.
+`raw` and `card_recognised` are not used here.
 
 Each matched scan's photo is aligned to its card's template and the cells of its visit are cut with the steps scans.py and the phone use
 (cleanup.align, cleanup.warp, cleanup.cut_cells, scans.downscale): nothing about alignment or cutting lives in this file. The visit is c<N>
@@ -26,7 +26,9 @@ Label and status from `disposition` (status is the `status` column of labels_imp
     not_in_telemetry     no label, unlabelled (the app never reported what the SK did with that field, or the scan is unmatched)
 An unchanged final_value that the export marks label_usable false, or that its field's checks warn about (labeling.check: a shape, range or
 more than labeling.MAX_DECIMALS decimals the card cannot hold, such as a model's 6.76), is not trusted as a label: the cell is queued for a
-person instead. The other per-field keys of the export (form_field_ids, vote_values, votes_agree) are not used here.
+person instead. `model_value`, `vote_values` and `votes_agree` of each field entry are kept beside the labels (scan_review.py,
+studio/imports/scan_signals.csv) for the review screen; `form_field_ids` is not used here. A cell whose label a reviewer has typed
+(origin "reviewed") is left as it is by a later import of the same scan and counted under `kept_reviewed`.
 A cell of the visit that the scan names no field for is written unlabelled. Each labeled cell keeps its disposition in the `origin`
 column. No scan label is trained on or scored against until a reviewer approves it (cards.labels, `scan_labels`): approval comes only
 from review.py, never from this import.
@@ -54,7 +56,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import cv2, numpy as np
-import cards, cleanup, corrections, gridconv, labeling, review, scans
+import cards, cleanup, corrections, gridconv, labeling, review, scan_review, scans
 
 SOURCE = corrections.SCAN_SOURCE
 JSONL = "scans.jsonl"
@@ -160,9 +162,10 @@ def _record(rec):
 class _Import:
     """One import run: the counts, the cards met so far, and the cells waiting for the corrections writer."""
     def __init__(self, scans_total):
-        self.out = {"scans": scans_total, "matched": 0, "cells_written": 0, "queued_first": 0,
+        self.out = {"scans": scans_total, "matched": 0, "cells_written": 0, "queued_first": 0, "kept_reviewed": 0,
                     "skipped": {"misaligned": 0, "invalid_label": 0, "unmatched": 0, "unknown_card": 0}, "rejected": []}
-        self.cards, self.packs, self.recs, self.crops = {}, set(), [], {}
+        self.cards, self.packs, self.recs, self.crops, self.signals = {}, set(), [], {}, []
+        self.reviewed = {(r["page"], r["row"], r["col"]) for r in corrections.read_imported() if r.get("origin") == corrections.REVIEWED}
 
     def reject(self, line, sid, reason, count=None):
         if count: self.out["skipped"][count] += 1
@@ -188,8 +191,10 @@ class _Import:
             if e["key"] in cells: entries[e["key"]] = e
             else: self.reject(n, sid, f"field {e['key'][:40]!r} is not on the card", "invalid_label")
         page_key = hashlib.sha256(f"{card.pack_id}:{sid}".encode()).hexdigest()[:16]
-        recs, crops = [], {}
+        recs, crops = [], {}; page = "ph-" + page_key[:12]       # the page corrections.import_phone names these cells
         for field, crop in cells.items():
+            if (page, field, visit) in self.reviewed: self.out["kept_reviewed"] += 1; continue
+            if field in entries: self.signals.append(scan_review.signal_row(page, field, visit, entries[field]))
             try: label, status, origin = _cell(card.fields[field], entries.get(field))
             except ValueError as e:
                 self.reject(n, sid, f"{field}: {e}", "invalid_label"); continue
@@ -202,6 +207,7 @@ class _Import:
 
     def flush(self):
         """Hand the cells gathered so far to corrections.import_phone (the one writer of studio/imports)."""
+        scan_review.write_signals(self.signals); self.signals = []
         if not self.recs: return
         mem = dict(self.crops); mem["corrections.jsonl"] = "\n".join(json.dumps(r) for r in self.recs).encode()
         rep = corrections.import_phone(mem.__getitem__, set(mem), source=SOURCE)
@@ -213,7 +219,7 @@ class _Import:
 
 
 def import_bundle(src):
-    """Import a bundle (bytes, a path or an open binary file). -> {scans, matched, cells_written, queued_first,
+    """Import a bundle (bytes, a path or an open binary file). -> {scans, matched, cells_written, queued_first, kept_reviewed,
     skipped: {misaligned, invalid_label, unmatched, unknown_card}, rejected}.
     rejected: [{line, scan_id, reason}]: each scan that was not imported and each cell that was refused, with the reason.
     Raises BadBundle when the bundle as a whole is refused."""
