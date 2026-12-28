@@ -19,6 +19,8 @@ verdict, not the exact-match difference alone, is a result.
 
     python a4exp.py run [--card anc_brac] [--images 30000] [--epochs 4] [--max-epochs 200] [--only base,lookalike]
     python a4exp.py report
+    python a4exp.py phone          every finished condition read again with its own fold weights on what the phone feeds the reader
+                                   (lines erased at the app's span), compared with base read the same way: phone.json
 Results: studio/experiments/a4/<condition>/ (weights record, the CV run) and studio/experiments/a4/summary.json.
 """
 import argparse, json, subprocess, sys, time
@@ -108,6 +110,51 @@ def _done_runs():
     return out
 
 
+def read_folds(cond, card, mode, span=None):
+    """A condition's held-out cells read again with its own saved fold weights. mode "crops": the stored crop (reproduces the CV reads);
+    "app": what the phone feeds the reader (common.app_input; span: the line span, default the app's). -> [{page,row,col,label,pred,conf}]."""
+    import os, torch
+    os.environ["CARDSTUDIO_TRAIN_INPUT"] = mode
+    if span is not None: os.environ["CARDSTUDIO_LINE_SPAN"] = str(span)
+    else: os.environ.pop("CARDSTUDIO_LINE_SPAN", None)
+    import cards, common as C, train as T, trainsettings
+    run = OUT / cond / "cv"; C._cache.clear()
+    sett = trainsettings.load(json.loads((run / "settings.json").read_text()))
+    C.use_fields(cards.masks(card)); rows = C.read_labels(run / "merged_labels.csv"); folds = json.loads((run / "folds.json").read_text())["folds"]
+    out = []
+    for k, test in enumerate(folds):
+        m = T.new_model(sett["arch"]); m.load_state_dict(torch.load(run / "checkpoints" / f"fold-{k}-best.pt", map_location="cpu")); m.eval()
+        te = [r for r in rows if r["page"] in set(test)]
+        with torch.no_grad():
+            for i in range(0, len(te), 64):
+                b = te[i:i + 64]
+                out += [dict(page=r["page"], row=r["row"], col=r["col"], label=r["label"], pred=p, conf=c) for (p, c), r in zip(T.predict_torch(m, b), b)]
+    return out
+
+
+def phone(card):
+    """Every finished condition on what the phone would feed it, against base read the same way (today's reader on the phone).
+    A condition trained on the app's input is read on its own span; the others on the app's span. -> the record, also phone.json."""
+    import cards, promote
+    kinds = {f["key"]: f["kind"] for f in cards.fields(card)}
+    done = _done_runs(); reads = {}
+    reads["base"] = read_folds("base", card, "app")
+    for c in done:
+        if c == "base": continue
+        env = CONDITIONS[c].get("env", {})
+        reads[c] = (json.loads((OUT / c / "cv" / "cv_predictions.json").read_text()) if env.get("CARDSTUDIO_TRAIN_INPUT") == "app"
+                    else read_folds(c, card, "app"))
+    acc = lambda r, g=None: round(sum(x["pred"] == x["label"] for x in r if g is None or kinds.get(x["row"]) == g) / max(1, sum(1 for x in r if g is None or kinds.get(x["row"]) == g)), 4)
+    doc = {"made": time.strftime("%Y-%m-%d %H:%M"), "card": card, "accuracy_on_the_phone": {c: {"all": acc(r), **{g: acc(r, g) for g in ("number", "date", "bp", "mark")}} for c, r in reads.items()},
+           "vs_base_on_the_phone": {}}
+    for c, r in reads.items():
+        if c == "base": continue
+        d = promote.decide_cells(r, reads["base"], kinds)
+        doc["vs_base_on_the_phone"][c] = {k: d[k] for k in ("promoted", "reasons", "watch", "hard")}
+    (OUT / "phone.json").write_text(json.dumps(doc, indent=1))
+    return doc
+
+
 def run(card, images, epochs, max_epochs, only):
     OUT.mkdir(parents=True, exist_ok=True); t0 = time.time(); runs = _done_runs()
     for cond in only:
@@ -123,11 +170,12 @@ def run(card, images, epochs, max_epochs, only):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("run", "report")); ap.add_argument("--card", default="anc_brac")
+    ap.add_argument("cmd", choices=("run", "report", "phone")); ap.add_argument("--card", default="anc_brac")
     ap.add_argument("--images", type=int, default=30000); ap.add_argument("--epochs", type=int, default=4); ap.add_argument("--max-epochs", type=int, default=200)
     ap.add_argument("--only", default=",".join(CONDITIONS))
     a = ap.parse_args()
     if a.cmd == "report": print((OUT / "summary.json").read_text()); sys.exit()
+    if a.cmd == "phone": print(json.dumps(phone(a.card), indent=1)); sys.exit()
     only = [c.strip() for c in a.only.split(",") if c.strip()]
     if bad := [c for c in only if c not in CONDITIONS]: sys.exit(f"unknown condition(s): {', '.join(bad)}")
     print(json.dumps(run(a.card, a.images, a.epochs, a.max_epochs, ["base"] + [c for c in only if c != "base"] if "base" in only else only), indent=1))

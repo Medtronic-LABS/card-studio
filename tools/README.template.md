@@ -106,7 +106,7 @@ The app erases a cell's printed ruled lines before its reader sees it (`anc_read
 
 ### Accuracy experiments (stage A4)
 
-`python studio/a4exp.py run [--only base,applines,lookalike,layouts]` pretrains the same network on the same number of synthetic cells with one thing changed, fine-tunes each by cross-validation on the same folds, and compares each with `base` cell by cell (the promotion gate's test). Conditions: look-alike digit swaps (1/2, 7/9, 5/6, 3/7, 4/9), three times as many stacked dates and diagonal pressures, and training on the app's input. Results: `studio/experiments/a4/summary.json`.
+`python studio/a4exp.py run [--only base,applines,lookalike,layouts]` pretrains the same network on the same number of synthetic cells with one thing changed, fine-tunes each by cross-validation on the same folds, and compares each with `base` cell by cell (the promotion gate's test). Conditions: look-alike digit swaps (1/2, 7/9, 5/6, 3/7, 4/9), three times as many stacked dates and diagonal pressures, training on the app's input, and training on the app's input with only full-length lines erased (`CARDSTUDIO_LINE_SPAN=0.9`). Results: `studio/experiments/a4/summary.json`. `python studio/a4exp.py phone` reads every finished condition again with its own fold weights on what the phone feeds the reader and compares each with base read the same way (`phone.json`): that is the comparison that predicts the phone.
 
 `python studio/crosscheck.py measure --run RUN` scores the cross-visit checks (a date earlier than an earlier visit's, a date that does not exist, a ranged number that jumps by more than half its range between visits) on held-out reads. They are flags only.
 
