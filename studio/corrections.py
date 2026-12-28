@@ -12,11 +12,14 @@ studio/imports/crops/<field>/<col>/<page>.png, the same layout as work/crops so 
    Optional "status" (import_scans.py sets it; a phone correction leaves it out):
      ""           the default: a labeled cell, as before
      pending      labeled, waiting for a reviewer (review.py adds it to review.csv as pending)
-     approved     labeled and already checked by a person (a correction made in the app): review.py adds it as approved
+     approved     labeled and already checked by a reviewer in another tool: review.py adds it as approved. import_scans.py does not
+                  use it: a value an SK typed in the app is a label, not a review, so it arrives as pending
      queued       no label yet, to be labeled before anything else (label_queue lists these first)
      unlabelled   no label yet (cut, nothing known about it)
      blank        no label: a person confirmed the cell is empty
    The last three carry an empty label, are never trained on (cards.labels skips empty labels) and wait in label_queue (blank excepted).
+   Optional "origin" (import_scans.py sets it): what the app reported for the cell, "unchanged" (the SK left the model's value) or
+   "corrected" (the SK typed another value). It is kept beside the label so a reviewer and the training filter can tell the two apart.
 2. Label Studio JSON export: tasks whose image file is named <field>_<col>_<page>.png (as the Studio's own Label Studio
    project names them); the cell image is the existing work/crops file, so only the label is imported.
 3. Card-scan bundles (import_scans.py): whole photos are aligned and the visit's cells cut, then written here as phone corrections
@@ -32,7 +35,10 @@ import cards, labeling
 
 HERE = Path(__file__).resolve().parent
 IMPORTS = HERE / "imports"
-CSV_COLS = ["page", "row", "col", "label", "crop", "source", "pack", "pack_version", "created", "status"]   # status: added last, "" in older files
+CSV_COLS = ["page", "row", "col", "label", "crop", "source", "pack", "pack_version", "created", "status", "origin"]   # status, then origin: added last, "" in older files
+SCAN_SOURCE = "scan-bundle"                      # rows written by import_scans.py (cards.labels filters these by review status)
+UNCHANGED, CORRECTED = "unchanged", "corrected"
+ORIGINS = ("", UNCHANGED, CORRECTED)
 PENDING, APPROVED, QUEUED, UNLABELLED, BLANK = "pending", "approved", "queued", "unlabelled", "blank"
 LABELED = (PENDING, APPROVED)                    # statuses that carry a label
 NO_LABEL = (QUEUED, UNLABELLED, BLANK)           # statuses whose label is empty
@@ -103,6 +109,8 @@ def import_phone(read_member, names, jsonl_name="corrections.jsonl", source="pho
                 if str(r.get("label") or "").strip(): raise ValueError(f"a {status} cell has no label")
                 label = ""
             else: label = _clean_label(r.get("label"))
+            origin = str(r.get("origin") or "")
+            if origin not in ORIGINS: raise ValueError(f"origin must be one of {', '.join(o for o in ORIGINS if o)}")
             card = r.get("card")
             if card is not None and not ID.match(str(card)): raise ValueError("bad card id")
             writer = str(r.get("writer") or "")
@@ -116,7 +124,7 @@ def import_phone(read_member, names, jsonl_name="corrections.jsonl", source="pho
             out = cropdir / r["field"] / r["col"] / f"{page}.png"
             out.parent.mkdir(parents=True, exist_ok=True); out.write_bytes(png)
             good.append({"page": page, "row": r["field"], "col": r["col"], "label": label, "crop": str(out.relative_to(IMPORTS)),
-                         "source": source, "pack": r["pack_id"], "pack_version": r["pack_version"], "created": str(r.get("created", ""))[:32], "status": status})
+                         "source": source, "pack": r["pack_id"], "pack_version": r["pack_version"], "created": str(r.get("created", ""))[:32], "status": status, "origin": origin})
             if writer: writers.setdefault((r["pack_id"], writer), set()).add(page)
         except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as e:
             bad.append({"line": n, "reason": str(e)})

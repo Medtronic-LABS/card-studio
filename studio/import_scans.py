@@ -19,15 +19,17 @@ installed .cardpack with that id (cardpack/out; pack_version = the pack's versio
 
 Label and status from `disposition` (status is the `status` column of labels_imported.csv, see corrections.py and review.py):
     unchanged            label = final_value, pending (a reviewer still has to approve it); an empty final_value is a confirmed blank cell
-    corrected            label = final_value, approved (a person corrected it in the app); with no final_value it counts as corrected_no_value
+    corrected            label = final_value, pending as well: the SK typed it, but nobody has checked it against the card (the SK may have
+                         entered what was measured today, not what is written). With no final_value it counts as corrected_no_value
     corrected_no_value   no label, queued: corrections.label_queue lists these first
     model_null           no label, unlabelled (the SK left the field as it was, but the model read nothing for it: never a label)
     not_in_telemetry     no label, unlabelled (the app never reported what the SK did with that field, or the scan is unmatched)
 An unchanged final_value that the export marks label_usable false, or that its field's checks warn about (labeling.check: a shape, range or
 more than labeling.MAX_DECIMALS decimals the card cannot hold, such as a model's 6.76), is not trusted as a label: the cell is queued for a
 person instead. The other per-field keys of the export (form_field_ids, vote_values, votes_agree) are not used here.
-A cell of the visit that the scan names no field for is written unlabelled. Training uses pending and approved labels; the audit gate
-(cards.labels(min_status="approved")) only approved ones.
+A cell of the visit that the scan names no field for is written unlabelled. Each labeled cell keeps its disposition in the `origin`
+column. No scan label is trained on or scored against until a reviewer approves it (cards.labels, `scan_labels`): approval comes only
+from review.py, never from this import.
 
 Skipped and counted: scans with matched false (`unmatched`: the photo is not aligned or cut and no labels are taken, even when the scan
 names fields; the app could not place it on a card, so neither can its labels be trusted), scans whose `card` has no Studio template and no
@@ -54,7 +56,7 @@ sys.path.insert(0, str(HERE))
 import cv2, numpy as np
 import cards, cleanup, corrections, gridconv, labeling, review, scans
 
-SOURCE = "scan-bundle"
+SOURCE = corrections.SCAN_SOURCE
 JSONL = "scans.jsonl"
 MAX_BUNDLE = 2 * 1024 ** 3            # bytes of zip, however it arrives
 MAX_HTTP_BUNDLE = 512 * 1024 ** 2     # bytes of zip sent to the HTTP route as the body (server.py refuses a larger body before reading it)
@@ -65,7 +67,7 @@ MAX_PHOTO = 40 * 1024 ** 2
 MAX_JSONL = 64 * 1024 ** 2
 PHOTO = re.compile(r"^photos/([A-Za-z0-9][A-Za-z0-9-]{0,63})\.(jpg|jpeg|png|webp)$")
 SCAN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
-STATUS = {"unchanged": corrections.PENDING, "corrected": corrections.APPROVED, "corrected_no_value": corrections.QUEUED, "model_null": corrections.UNLABELLED,
+STATUS = {"unchanged": corrections.PENDING, "corrected": corrections.PENDING, "corrected_no_value": corrections.QUEUED, "model_null": corrections.UNLABELLED,
           "not_in_telemetry": corrections.UNLABELLED}
 
 
@@ -118,16 +120,18 @@ class Card:
 
 
 def _cell(field, entry):
-    """(label, status) for one bundle field entry (None: the scan names no such field). Raises ValueError for an invalid label."""
-    if entry is None: return "", corrections.UNLABELLED
+    """(label, status, origin) for one bundle field entry (None: the scan names no such field). origin: the disposition of a labeled cell
+    ("unchanged" or "corrected"), else "". Raises ValueError for an invalid label."""
+    if entry is None: return "", corrections.UNLABELLED, ""
     disp = entry.get("disposition")
     if disp not in STATUS: raise ValueError(f"unknown disposition {disp[:24]!r}")
-    if STATUS[disp] in corrections.NO_LABEL: return "", STATUS[disp]
+    if STATUS[disp] in corrections.NO_LABEL: return "", STATUS[disp], ""
     value = entry.get("final_value")
     label, warning = labeling.validate(field, "" if value is None else value)
-    if label and STATUS[disp] == corrections.PENDING and (warning or entry.get("label_usable") is False): return "", corrections.QUEUED
-    if label: return label, STATUS[disp]
-    return "", (corrections.BLANK if STATUS[disp] == corrections.PENDING else corrections.QUEUED)
+    unchanged = disp == corrections.UNCHANGED
+    if label and unchanged and (warning or entry.get("label_usable") is False): return "", corrections.QUEUED, ""
+    if label: return label, STATUS[disp], disp
+    return "", (corrections.BLANK if unchanged else corrections.QUEUED), ""
 
 
 def _field_entry(e):
@@ -186,12 +190,12 @@ class _Import:
         page_key = hashlib.sha256(f"{card.pack_id}:{sid}".encode()).hexdigest()[:16]
         recs, crops = [], {}
         for field, crop in cells.items():
-            try: label, status = _cell(card.fields[field], entries.get(field))
+            try: label, status, origin = _cell(card.fields[field], entries.get(field))
             except ValueError as e:
                 self.reject(n, sid, f"{field}: {e}", "invalid_label"); continue
             name = f"{page_key}_{field}_{visit}.png"; crops[f"crops/{name}"] = cv2.imencode(".png", crop)[1].tobytes()
             recs.append({"id": hashlib.sha256(f"{page_key}:{field}".encode()).hexdigest()[:16], "pack_id": card.pack_id, "pack_version": int(card.version),
-                         "field": field, "col": visit, "label": label, "status": status, "crop": name,
+                         "field": field, "col": visit, "label": label, "status": status, "origin": origin, "crop": name,
                          "created": str(rec.get("captured_on") or "")[:10], "card": page_key, "writer": str(rec.get("writer") or "")})
         if len(self.recs) + len(recs) > corrections.MAX_RECORDS: self.flush()
         self.recs += recs; self.crops.update(crops); self.packs.add(card.pack_id)
@@ -248,8 +252,8 @@ def import_stream(fh, size):
 
 
 def _sync_review(pack_id):
-    """Bring the card's review.csv up to date (approved imports enter as approved) when the card already has one. A card without
-    one is left to review.migrate, which honours the imported statuses too."""
+    """Bring the card's review.csv up to date (imported labels enter as pending) when the card already has one. A card without
+    one is left to review.migrate, which treats imported labels the same way."""
     card = cards.card_for_pack(pack_id)
     if card is not None and review.exists(card): review.sync(card)
 

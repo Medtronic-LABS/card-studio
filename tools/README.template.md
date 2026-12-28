@@ -64,6 +64,14 @@ The Architecture tab shows the tensor shapes per layer, export compatibility per
 - **Run control:** Stop (save and exit), Resume (new process from checkpoints), Pause (`PAUSE` file: folds hold at the end of an epoch with the process alive).
 - **Quality analysis** (Model quality tab): failure browser, calibration (ECE, recalibration), risk-coverage, confusions, flag-policy tuner, provenance, paired comparison between runs (`analysis.py`, `mlstats.py`).
 
+### Card-scan labels
+
+A card-scan bundle (`studio/import_scans.py`) carries, per cell, the value the health worker left unchanged or typed in the app. Nobody has checked that value against the card, so:
+
+- Every imported scan label arrives **pending**, with its origin (`unchanged` or `corrected`) kept beside it. Only a reviewer approves it (`studio/review.py`).
+- `cards.labels` returns a scan label only once it is approved, so training, cross-validation scores, the ship gate and comparisons leave unreviewed scan labels out.
+- `trainer.py --scan-labels all` trains on unreviewed scan labels too. Their reads go to `cv_predictions_unscored.json` and count in no score.
+
 ## Card pack
 
 A `.cardpack` is a zip with `manifest.json`, `template.png`, `grid.json`, `fields.json`, `reader.onnx`, `fallback.json` and optionally `reader.tflite`. Every file is sha256-hashed in the manifest. The app refuses a pack whose hashes, class list or held-out evidence do not check out. Packs are versioned per card; a new card is a new pack, not new app code. Format and rules: [`cardpack/CARDPACK.md`](cardpack/CARDPACK.md).
@@ -179,7 +187,8 @@ Run `python tools/leakcheck.py .` before every commit; it checks the whole tree,
 | Command | Does |
 |---|---|
 | `python studio/scans.py add auto FOLDER` | match, straighten and cut a batch of scans or PDFs |
-| `python studio/trainer.py RUN --card CARD [--settings S] [--val-frac F --test-frac F] [--resume]` | train, gate and export outside the UI |
+| `python studio/trainer.py RUN --card CARD [--settings S] [--val-frac F --test-frac F] [--scan-labels approved\|all] [--resume]` | train, gate and export outside the UI |
+| `python -m studio.import_scans BUNDLE.zip` | import a card-scan training bundle: align each photo, cut the visit's cells, queue the labels for review |
 | `python studio/pretrained.py make NAME` / `list` | build or list synthetic starting weights |
 | `python studio/tflite_export.py add PACK.cardpack` | add a TFLite reader to a pack |
 | `python studio/labelstudio.py start` | optional local Label Studio for shared labelling |

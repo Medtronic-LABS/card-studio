@@ -45,6 +45,7 @@ CI installs no `torch` and no `adb`, and fresh clones lack `htr/data/` (the `dat
 
 - `README.md` is generated. Edit `tools/README.template.md`, then run `python tools/update_readme.py` (uses a running Studio for numbers, else `docs/status.json`) and copy `README.generated.md` over `README.md`, or render with `update_readme.render`.
 - After adding or changing an API route, run `python tools/gen_openapi.py` to regenerate `studio/static/openapi.json`.
+- Labels from card scans (`import_scans.py`) are never approved by code: they arrive pending, and only a reviewer's approval lets them train or score (`cards.labels`, `scan_labels`).
 - New behaviour that changes existing results goes behind a setting that defaults to the old behaviour (see `CARDSTUDIO_*` variables in the README).
 - Commit messages: Conventional Commits (`feat(scope): ...`, `fix`, `docs`, `chore`), with `Refs Medtronic-LABS/leapwell#<issue>` when there is an issue.
 - Changes to card-studio features are also ported to the `frappe_card_studio` app (separate repository).

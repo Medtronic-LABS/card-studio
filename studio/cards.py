@@ -220,23 +220,44 @@ def _imported(card):
             if (r.get("pack") or LEGACY) == pid]
 
 
-def labels(card, holdout=False, min_status=None):
+SCAN_LABELS = ("approved", "all")          # which card-scan labels (corrections.SCAN_SOURCE) labels() returns
+
+
+def labels(card, holdout=False, min_status=None, scan_labels="approved"):
     """-> (rows, problems). rows: [{page,row,col,label,crop}], sorted, one per cell, later sources win (labels.csv, labels_new.csv, imports).
     `anc` rows keep crop "" (the trainer reads work/crops) unless the crop was imported. Other cards carry the crop path and are checked:
     a row whose field is not in the grid, whose crop is missing or whose label has a character the field cannot emit is left out and counted.
     Pages in the card's held-out test set (holdout.json) are NOT returned, so no training, tuning, learning curve or comparison can see them; holdout=True returns only those.
     min_status: None (default, unchanged) returns every labeled cell regardless of review status; "approved" returns only cells
     `review.py` has approved; "pending" returns approved, pending and flagged cells (excludes only rejected). A cell with no row in
-    review.csv counts as pending. See `review.sync`/`review.migrate` for how that file gets populated."""
+    review.csv counts as pending. See `review.sync`/`review.migrate` for how that file gets populated.
+    scan_labels: a label that came from a card scan (import_scans.py: the value an SK left or typed in the app, which nobody has checked
+    against the card) is returned only once a reviewer approved it ("approved", the default), so training, cross-validation scores, the
+    ship gate and every comparison leave unreviewed scan labels out. "all" returns them too (trainer.py then keeps them out of the scores)."""
+    if scan_labels not in SCAN_LABELS: raise ValueError(f"scan_labels must be one of {', '.join(SCAN_LABELS)}")
     rows, bad = _labels(card)
     held = holdout_pages(card)
     rows = [r for r in rows if r["page"] in held] if holdout else [r for r in rows if r["page"] not in held]
+    status = None
+    if scan_labels != "all":
+        unreviewed = unreviewed_scan_cells(card)
+        if unreviewed: rows = [r for r in rows if (r["page"], r["row"], r["col"]) not in unreviewed]
     if min_status is not None:
         import review
         status = review.read(card)
         allowed = review.MIN_STATUS_ALLOWS[min_status]
         rows = [r for r in rows if status.get((r["page"], r["row"], r["col"]), {"status": "pending"})["status"] in allowed]
     return rows, bad
+
+
+def unreviewed_scan_cells(card, imported=None):
+    """{(page,row,col)} of the card's labeled card-scan cells that no reviewer has approved (review.csv; a cell with no row there is not approved)."""
+    import corrections, review
+    imported = _imported(card) if imported is None else imported
+    scan = {(r["page"], r["row"], r["col"]) for r, _ in imported if r.get("source") == corrections.SCAN_SOURCE and (r.get("label") or "").strip()}
+    if not scan: return set()
+    status = review.read(card)
+    return {k for k in scan if status.get(k, {}).get("status") != "approved"}
 
 
 def _labels(card, imported=None):
