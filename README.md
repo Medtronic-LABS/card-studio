@@ -79,6 +79,14 @@ The Architecture tab shows the tensor shapes per layer, export compatibility per
 - **Run control:** Stop (save and exit), Resume (new process from checkpoints), Pause (`PAUSE` file: folds hold at the end of an epoch with the process alive).
 - **Quality analysis** (Model quality tab): failure browser, calibration (ECE, recalibration), risk-coverage, confusions, flag-policy tuner, provenance, paired comparison between runs (`analysis.py`, `mlstats.py`).
 
+### Test sets
+
+A card can hold several named test sets (`studio/testset.py`, `cards.make_holdout`). Each is drawn once, by whole writers when writer codes exist, and no training, tuning or comparison reads its pages.
+
+- `--role forgetting-slice`: a set drawn from cells an earlier reader trained on. Its score is indicative only: it shows whether a new reader got worse on old cards.
+- `--source scan`: a set drawn only from card-scan pages. A scan label counts only once a reviewer approved it, so this set holds reviewer-verified cells. It is the gate for a new reader once 20 or more writers have scans.
+- `extend`: puts a share of the writers who are new since the set was drawn into it. No page and no writer already placed is moved, so an earlier reader stays clean of the pages it is scored on. It needs at least 5 new writers.
+
 ### Card-scan labels
 
 A card-scan bundle (`studio/import_scans.py`) carries, per cell, the value the health worker left unchanged or typed in the app. Nobody has checked that value against the card, so:
@@ -204,6 +212,7 @@ Run `python tools/leakcheck.py .` before every commit; it checks the whole tree,
 |---|---|
 | `python studio/scans.py add auto FOLDER` | match, straighten and cut a batch of scans or PDFs |
 | `python studio/trainer.py RUN --card CARD [--settings S] [--val-frac F --test-frac F] [--scan-labels approved\|all] [--resume]` | train, gate and export outside the UI |
+| `python studio/testset.py reserve CARD [--name N] [--role gate\|forgetting-slice] [--source scan]` / `extend CARD` / `score CARD [RUN] [--set N]` / `status CARD` | reserve, grow and score held-out test sets |
 | `python -m studio.import_scans BUNDLE.zip` | import a card-scan training bundle: align each photo, cut the visit's cells, queue the labels for review |
 | `python studio/pretrained.py make NAME` / `list` | build or list synthetic starting weights |
 | `python studio/tflite_export.py add PACK.cardpack` | add a TFLite reader to a pack |
