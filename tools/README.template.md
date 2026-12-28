@@ -72,6 +72,16 @@ A card can hold several named test sets (`studio/testset.py`, `cards.make_holdou
 - `--source scan`: a set drawn only from card-scan pages. A scan label counts only once a reviewer approved it, so this set holds reviewer-verified cells. It is the gate for a new reader once 20 or more writers have scans.
 - `extend`: puts a share of the writers who are new since the set was drawn into it. No page and no writer already placed is moved, so an earlier reader stays clean of the pages it is scored on. It needs at least 5 new writers.
 
+### Promoting a new reader
+
+`studio/promote.py compare CANDIDATE_RUN BASELINE_RUN` pairs the two runs' cross-validation reads cell by cell and writes `promotion.json` and `promotion.md` into the candidate's run folder.
+
+- **Comparable runs.** Both are runs of the same card that start from the same base weights (the pretrained reader, not the shipped pack, which has already seen the older labels): the baseline on the labels before the new data, the candidate on old plus new. Runs that start from different weights or networks are refused.
+- **Pass.** On number, date and BP cells the candidate wins by a one-sided exact McNemar test at 0.05, with at least 10 cells the two runs read differently. Tick fields are left out of this test: they are near 100% and would hide the result.
+- **Block.** Any field, or any named test set, where the baseline wins by the same test.
+- **Watch.** A field or set that is down by more than 2 points without that being significant is listed for the approver; it does not block.
+- **Approve.** `approve CANDIDATE_RUN --by INITIALS` records who signed. A gate that did not pass needs `--override "why"`. Nothing is published or uploaded: installing the pack on a phone stays a manual step.
+
 ### Card-scan labels
 
 A card-scan bundle (`studio/import_scans.py`) carries, per cell, the value the health worker left unchanged or typed in the app. Nobody has checked that value against the card, so:
@@ -198,6 +208,7 @@ Run `python tools/leakcheck.py .` before every commit; it checks the whole tree,
 | `python studio/scans.py add auto FOLDER` | match, straighten and cut a batch of scans or PDFs |
 | `python studio/trainer.py RUN --card CARD [--settings S] [--val-frac F --test-frac F] [--scan-labels approved\|all] [--resume]` | train, gate and export outside the UI |
 | `python studio/testset.py reserve CARD [--name N] [--role gate\|forgetting-slice] [--source scan]` / `extend CARD` / `score CARD [RUN] [--set N]` / `status CARD` | reserve, grow and score held-out test sets |
+| `python studio/promote.py compare CANDIDATE_RUN BASELINE_RUN` / `approve CANDIDATE_RUN --by INITIALS [--override WHY]` | check whether a candidate reader beats a baseline cell by cell; a person signs the decision |
 | `python -m studio.import_scans BUNDLE.zip` | import a card-scan training bundle: align each photo, cut the visit's cells, queue the labels for review |
 | `python studio/pretrained.py make NAME` / `list` | build or list synthetic starting weights |
 | `python studio/tflite_export.py add PACK.cardpack` | add a TFLite reader to a pack |

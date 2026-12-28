@@ -271,7 +271,7 @@ def main():
         epochs = int(statistics.median(bests))
         if a.cv_only:
             json.dump(preds, open(run / "cv_predictions.json", "w"))
-            json.dump(dict(card=a.card, scan_labels=a.scan_labels, unscored_cells=len(unscored), cv_only=True, seed=a.seed, settings=sett["record"], early_stopping=early, checkpoints=ck_rec, cv_all=overall, best_epochs=sorted(bests), n_cells=len(rows), n_pages=len(pages), split_unit=unit, **({"split": split_rec} if fixed else {}), minutes=round((time.time() - t0) / 60, 1),
+            json.dump(dict(card=a.card, scan_labels=a.scan_labels, unscored_cells=len(unscored), cv_only=True, seed=a.seed, pretrained={"name": wrec["name"], "sha256": pretrained.sha256(weights)[:16] if weights else None}, settings=sett["record"], early_stopping=early, checkpoints=ck_rec, cv_all=overall, best_epochs=sorted(bests), n_cells=len(rows), n_pages=len(pages), split_unit=unit, **({"split": split_rec} if fixed else {}), minutes=round((time.time() - t0) / 60, 1),
                            fields=[dict(field=k, **v) for k, v in sorted(cv.items(), key=lambda kv: -kv[1]["n"])]), open(run / "results.json", "w"), indent=1)
             status("done", "cross-validation only: no final reader and no pack"); return
         status("final", f"training the reader on all {len(pages)} pages for {epochs} epochs (median best epoch of the folds)", cv_done=K)
