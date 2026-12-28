@@ -60,6 +60,11 @@ class Audit(Base):
         self.assertEqual(audit.outcome(None), "open")
         self.assertEqual(audit.outcome({"status": "approved", "reason": "corrected by the reviewer (was 5)"}), "changed")
 
+    def test_a_card_name_cannot_leave_the_imports_folder(self):
+        for bad in ("../x", "a/b", "", "x" * 41, None):
+            with self.assertRaisesRegex(ValueError, "bad card name"): audit._path(bad)
+            self.assertEqual(audit.cells(bad), {})
+
     def test_nothing_to_audit_is_refused(self):
         with self.assertRaisesRegex(ValueError, "no card-scan label"): audit.draw(CARD)
         with self.assertRaisesRegex(ValueError, "draw one first"): audit.report(CARD)
