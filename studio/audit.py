@@ -24,7 +24,11 @@ CORRECTED = "corrected by the reviewer"          # review.csv reason scan_review
 
 
 def _path(card):
-    return corrections.IMPORTS / f"audit_{card}.json"
+    """studio/imports/audit_<card>.json. The card name must be a card name (cards.NAME), so it can never point outside the folder."""
+    if not isinstance(card, str) or not cards.NAME.match(card): raise ValueError("bad card name")
+    p = (corrections.IMPORTS / f"audit_{card}.json").resolve()
+    if p.parent != corrections.IMPORTS.resolve(): raise ValueError("bad card name")
+    return p
 
 
 def sample(card):
@@ -34,8 +38,9 @@ def sample(card):
 
 
 def cells(card):
-    """{(page,row,col): stratum} of the stored sample, {} when none."""
-    s = sample(card)
+    """{(page,row,col): stratum} of the stored sample, {} when none (or for a name that is not a card's)."""
+    try: s = sample(card)
+    except ValueError: return {}
     return {(c[0], c[1], c[2]): c[3] for c in (s or {}).get("cells", [])}
 
 
