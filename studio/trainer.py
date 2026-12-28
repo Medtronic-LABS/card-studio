@@ -329,7 +329,10 @@ def main():
             else: st, why = "ship", f"held-out {m['k']}/{m['n']}, lower bound {lo_pct:.0f}% meets the {a.target:.0f}% target"
             if f["key"] in dec: why += f" · read with {'the field grammar' if dec[f['key']]['decode'] == 'grammar' else 'greedy decoding'}: held-out {dec[f['key']]['grammar_k']} right with the grammar, {dec[f['key']]['greedy_k']} greedy"
             f["status"], f["status_reason"] = st, why; gate[f["key"]] = (st, why)
+        import flagpolicy
+        flag = flagpolicy.apply_to_pack(a.card, fld["fields"])          # adopted per-field flag thresholds, only with CARDSTUDIO_FLAG_POLICY=1
         man["version"] = man["version"] + 1; man["created"] = time.strftime("%Y-%m-%d")
+        if flag: man["flag_policy"] = flag
         # photo normalization: gray-level reference from the scans the reader was just trained on. contrast_match was the best
         # option on held-out pages for the phone-photo conditions tested (see CARDPACK.md); without enough scans keep today's flatten.
         scans = [p for p in (cards.aligned_dir(a.card) / f"{pg}.png" for pg in sorted(pages)) if p.exists()]

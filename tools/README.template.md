@@ -96,6 +96,12 @@ The pass never approves, builds a pack or uploads. `--dry-run` lists what steps 
 
 A month may carry a manifest (`<yyyy-mm>.json`: each part's name, bytes and sha256). When it does, only listed parts are taken and each must match; `CARDSTUDIO_DATASET_REQUIRE_MANIFEST=1` refuses a month without one. The sync needs `boto3`, installed only on the machine that runs the loop. Do not point it at a bucket before the data owner has approved the use.
 
+### Flag thresholds from outcomes
+
+The app asks the health worker to check a read when its confidence is under the field's `min_confidence` (a fixed 0.7, or 0.5 for tick boxes). `python studio/flagpolicy.py propose --run RUN` picks, per field, the threshold with the best reward over that run's held-out reads: a caught error +1, a needless check -0.2, a silent error -5 (`--silent-cost`, `--check-cost`). A change is proposed only when its gain, resampled over pages, has a 95% lower bound above zero. `--outcomes FILE.json` takes outcomes from elsewhere, such as app scans once their corrections come back, so the same rule follows the reader month by month. Nothing changes the reader's weights.
+
+`python studio/flagpolicy.py adopt CARD --run RUN --by INITIALS` records a person's decision in `studio/cards/<card>/flag_policy.json`. A new pack uses it only when `CARDSTUDIO_FLAG_POLICY=1`, and its manifest then says which thresholds came from it and who adopted them.
+
 ### Card-scan labels
 
 A card-scan bundle (`studio/import_scans.py`) carries, per cell, the value the health worker left unchanged or typed in the app. Nobody has checked that value against the card, so:
@@ -192,6 +198,7 @@ Everything Studio creates lives in gitignored folders: `data/`, `work/`, `studio
 | `CARDSTUDIO_FOLD_WORKERS` | `5` | parallel cross-validation folds; use `1` for a large network on the GPU |
 | `CARDSTUDIO_NUMERAL_POOL` | `bangla` | synthetic digit pool: `bangla`, `latin` (MNIST) or `digits` (`data/digits.csv`) |
 | `CARDSTUDIO_DIGIT_SOURCES` | `mnist,bangladigit-20k,numtadb` | sources read from `data/digits.csv` by the `digits` pool |
+| `CARDSTUDIO_FLAG_POLICY` | off | `1`: a new pack takes each field's `min_confidence` from the card's adopted flag policy (`flagpolicy.py adopt`) |
 | `CARDSTUDIO_REFEREE` | `studio/referee/model.pt` | the digit referee's weights (review evidence only; without them no referee reads) |
 | `CARDSTUDIO_DATASET_URL` | unset (sync off) | `s3://<bucket>/<prefix>` the card-scan datasets are exported under; with `CARDSTUDIO_DATASET_ENDPOINT` (https, or this machine), `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`, `_REQUIRE_MANIFEST` |
 | `CARDSTUDIO_MLFLOW` | on | `0` stops logging training runs to MLflow |
@@ -226,6 +233,7 @@ Run `python tools/leakcheck.py .` before every commit; it checks the whole tree,
 | `python studio/scans.py add auto FOLDER` | match, straighten and cut a batch of scans or PDFs |
 | `python studio/trainer.py RUN --card CARD [--settings S] [--val-frac F --test-frac F] [--scan-labels approved\|all] [--resume]` | train, gate and export outside the UI |
 | `python studio/testset.py reserve CARD [--name N] [--role gate\|forgetting-slice] [--source scan]` / `extend CARD` / `score CARD [RUN] [--set N]` / `status CARD` | reserve, grow and score held-out test sets |
+| `python studio/flagpolicy.py propose --run RUN` / `adopt CARD --run RUN --by INITIALS` | per-field flag thresholds chosen by reward from held-out reads; a person adopts them |
 | `python studio/audit.py draw CARD [--n 250]` / `report CARD` | sample unchanged card-scan labels for a reviewer, then measure how often they were right |
 | `python studio/retrain_loop.py --card CARD [--dry-run] [--manual] [--no-sync]` | one pass of the retraining loop: sync, purge, import, train when triggered, compare; stops before approval |
 | `python studio/promote.py compare CANDIDATE_RUN BASELINE_RUN` / `approve CANDIDATE_RUN --by INITIALS [--override WHY]` | check whether a candidate reader beats a baseline cell by cell; a person signs the decision |
