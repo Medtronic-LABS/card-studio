@@ -2052,6 +2052,59 @@
     }
    }
   },
+  "/api/loop/run": {
+   "post": {
+    "tags": [
+     "loop"
+    ],
+    "summary": "POST /api/loop/run",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused or invalid: {\"error\": message}"
+     }
+    },
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/loop/status": {
+   "get": {
+    "tags": [
+     "loop"
+    ],
+    "summary": "GET /api/loop/status",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused or invalid: {\"error\": message}"
+     }
+    }
+   }
+  },
   "/api/ml": {
    "get": {
     "tags": [

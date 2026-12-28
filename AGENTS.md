@@ -10,6 +10,7 @@ The data behind this project is real patient handwriting. This repository holds 
 - Never write absolute paths into a user's home folder (macOS, Linux or Windows), email addresses or secrets into tracked files. Use paths relative to the file (`Path(__file__).resolve().parent`) or command-line arguments.
 - Run `python tools/leakcheck.py .` before every commit. It is an allowlist over the whole tree (untracked files included), so run it in a clean worktree; a finding fails CI.
 - Never send card images, labels or patient data to any outside service. Everything binds to `127.0.0.1`.
+- One exception to "no network", and it only reads: `studio/bucket_sync.py` downloads card-scan datasets from the project's own object store when `CARDSTUDIO_DATASET_URL` is set. Add no write call to it, keep its settings in the environment (never in a tracked file), and never put a bucket name, key or credential in a message, log or record.
 
 ## Setup
 

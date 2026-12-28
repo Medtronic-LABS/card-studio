@@ -69,6 +69,14 @@ def write_signals(rows):
     _store(_sig_path(), SIG_COLS, cur.values()); return len(rows)
 
 
+def drop_pages(pages):
+    """Delete the stored signals and reader reads of these pages (a purged scan)."""
+    pages = set(pages)
+    for path, cols in ((_sig_path(), SIG_COLS), (_read_path(), READ_COLS)):
+        cur = _load(path)
+        if any(k[0] in pages for k in cur): _store(path, cols, [r for k, r in cur.items() if k[0] not in pages])
+
+
 def signals():
     return _load(_sig_path())
 

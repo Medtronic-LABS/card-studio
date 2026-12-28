@@ -16,12 +16,14 @@ CONFIG_NAMES = ("light_lr3e-4", "light_lr1e-4", "nbaug_lr1e-4")     # the keys o
 SEED = 20261103
 
 
-def merge_labels(out, card=cards.LEGACY, dropped=None, scan_labels="approved"):
+def merge_labels(out, card=cards.LEGACY, dropped=None, scan_labels="approved", only_pages=None):
     """All labels for the card (cards.labels: later sources win, imports from phones / Label Studio included) written to `out`.
     A row with a `crop` path is read from there; anc rows without one use work/crops. `dropped` receives the counts of rows left out.
     scan_labels: "approved" leaves out card-scan labels no reviewer approved; "all" trains on them too, and merge_labels.unscored then
-    holds their cells so the caller keeps them out of every score."""
+    holds their cells so the caller keeps them out of every score. only_pages: keep only the labels on these pages (the retraining
+    loop's baseline: the labels as they were at an earlier dataset snapshot)."""
     rows, problems = cards.labels(card, scan_labels=scan_labels)
+    if only_pages is not None: rows = [r for r in rows if r["page"] in only_pages]
     merge_labels.unscored = cards.unreviewed_scan_cells(card) if scan_labels == "all" else set()
     if dropped is not None: dropped.update(problems)
     train_rows, merge_labels.layouts = subcells.expand(card, rows, dropped)       # a two-line cell is trained as its two pieces
@@ -174,6 +176,7 @@ def main():
     ap.add_argument("--settings", default=None, help="JSON file: {\"preset\": ..., \"hp\": {every training value}, \"arch\": a preset name or an architecture spec (htr.normalize)}; see settings.py")
     ap.add_argument("--card", default=cards.LEGACY); ap.add_argument("--pretrained", default="auto", help="starting weights: auto (studio/pretrained/DEFAULT, else legacy), legacy, or a name from pretrained.py list"); ap.add_argument("--max-epochs", type=int, default=300, help="cap per CV fold (lower only for a quick trial)")
     ap.add_argument("--scan-labels", default="approved", choices=cards.SCAN_LABELS, help="card-scan labels (import_scans.py) to train on: approved = only those a reviewer approved (default); all = unreviewed ones too, trained on but never scored (they go to cv_predictions_unscored.json)")
+    ap.add_argument("--only-pages", default=None, help="JSON file with a list of page ids: train and cross-validate on the labels of these pages only (retrain_loop.py's baseline run)")
     ap.add_argument("--resume", action="store_true", help="continue a stopped or failed run from RUN_DIR/checkpoints (RUN_DIR/trainer_args.json holds everything else; no other option may be given)")
     ap.add_argument("--val-frac", type=float, default=None, help="with --test-frac: one fixed train/validation/test split by writer instead of 5-fold cross-validation (the fraction of writers used for early stopping)")
     ap.add_argument("--test-frac", type=float, default=None, help="with --val-frac: the fraction of writers held out as the test part, scored once by a model that never saw them")
@@ -207,7 +210,11 @@ def main():
         weights, wrec = pretrained.resolve(a.pretrained, arch)      # fails early, with the reason, when the weights cannot be used (or were made for another network)
         status("labels", f"starting weights: {wrec['name']}" + (f" ({wrec['note']})" if wrec.get("note") else "") + f" · network: {sett['arch_label']}")
         merged = run / "merged_labels.csv"; dropped = {}; old_sha = hashlib.sha256(merged.read_bytes()).hexdigest() if a.resume and merged.exists() else None
-        rows = merge_labels(merged, a.card, dropped, a.scan_labels); layouts = merge_labels.layouts; unscored = merge_labels.unscored
+        only = None
+        if a.only_pages:
+            try: only = set(json.loads(Path(a.only_pages).read_text()))
+            except (OSError, ValueError, TypeError): raise ValueError(f"--only-pages: {a.only_pages} is not a JSON list of page ids")
+        rows = merge_labels(merged, a.card, dropped, a.scan_labels, only); layouts = merge_labels.layouts; unscored = merge_labels.unscored
         if old_sha and old_sha != hashlib.sha256(merged.read_bytes()).hexdigest(): raise ValueError("the labels changed since this run stopped: its checkpoints no longer match; start a new run")
         whole = {(r["page"], r["row"], r["col"]): r["label"] for r in rows}
         with open(merged, newline="") as fh: n_train = sum(1 for _ in csv.DictReader(fh))

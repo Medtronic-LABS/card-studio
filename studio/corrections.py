@@ -81,6 +81,22 @@ def _merge(new_rows):
     return added, changed
 
 
+def remove_pages(pages, pack):
+    """Delete the imported cells of these pages of one pack: their rows and their stored crops. -> how many cells were removed.
+    Used when a scan is purged upstream (retrain_loop.purge)."""
+    pages = set(pages); csvp, _ = _paths(); keep, gone = [], []
+    for r in read_imported():
+        (gone if r["page"] in pages and r.get("pack") == pack else keep).append(r)
+    if not gone: return 0
+    for r in gone:
+        if r.get("crop"):
+            p = (IMPORTS / r["crop"]).resolve()
+            if IMPORTS.resolve() in p.parents: p.unlink(missing_ok=True)
+    with open(csvp, "w", newline="") as fh:
+        w = csv.DictWriter(fh, CSV_COLS); w.writeheader(); w.writerows({c: r.get(c, "") for c in CSV_COLS} for r in keep)
+    return len(gone)
+
+
 def _clean_label(v):
     if not isinstance(v, str): raise ValueError("label must be text")
     v = v.strip()
