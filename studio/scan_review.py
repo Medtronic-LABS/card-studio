@@ -119,7 +119,7 @@ def reader_reads(card, keys):
         cached = _load(_read_path()); scans = scan_rows(card)
         todo = [(k, scans[k][1]) for k in keys if k in scans and scans[k][1] and (k not in cached or cached[k]["reader"] != pk.name)]
         if todo:
-            for r in suggest.read_cells(pk, card, todo): cached[(r["page"], r["row"], r["col"])] = {**r, "reader": pk.name}
+            for r in suggest.read_cells(pk, card, todo, app=True): cached[(r["page"], r["row"], r["col"])] = {**r, "reader": pk.name}          # as the app reads the cell
             _store(_read_path(), READ_COLS, cached.values())
         return {k: {"text": cached[k]["text"], "confidence": float(cached[k]["confidence"] or 0), "reader": cached[k]["reader"]}
                 for k in keys if k in cached and cached[k]["reader"] == pk.name}

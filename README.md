@@ -111,6 +111,20 @@ The pass never approves, builds a pack or uploads. `--dry-run` lists what steps 
 
 A month may carry a manifest (`<yyyy-mm>.json`: each part's name, bytes and sha256). When it does, only listed parts are taken and each must match; `CARDSTUDIO_DATASET_REQUIRE_MANIFEST=1` refuses a month without one. The sync needs `boto3`, installed only on the machine that runs the loop. Do not point it at a bucket before the data owner has approved the use.
 
+### Reading what the app reads
+
+The app erases a cell's printed ruled lines before its reader sees it (`anc_reader.dart`; `cleanup.remove_lines` is the same step). Readers so far were trained on stored crops with the lines left in. On the card's labelled cells the shipped reader gets 90% of number, date and BP cells right on stored crops and 48% on the app's input (pages it trained on, so both are high; the gap is the point).
+
+- `CARDSTUDIO_TRAIN_INPUT=app` trains and cross-validates on the app's input instead (lines erased, width rounded as the app does). Default `crops`.
+- The review screen's own reads (card-scan evidence) always read cells the app's way.
+- `studio/tests/test_app_input.py` writes the app's steps out again from the Dart source and checks the Python paths against them.
+
+### Accuracy experiments (stage A4)
+
+`python studio/a4exp.py run [--only base,applines,lookalike,layouts]` pretrains the same network on the same number of synthetic cells with one thing changed, fine-tunes each by cross-validation on the same folds, and compares each with `base` cell by cell (the promotion gate's test). Conditions: look-alike digit swaps (1/2, 7/9, 5/6, 3/7, 4/9), three times as many stacked dates and diagonal pressures, and training on the app's input. Results: `studio/experiments/a4/summary.json`.
+
+`python studio/crosscheck.py measure --run RUN` scores the cross-visit checks (a date earlier than an earlier visit's, a date that does not exist, a ranged number that jumps by more than half its range between visits) on held-out reads. They are flags only.
+
 ### Flag thresholds from outcomes
 
 The app asks the health worker to check a read when its confidence is under the field's `min_confidence` (a fixed 0.7, or 0.5 for tick boxes). `python studio/flagpolicy.py propose --run RUN` picks, per field, the threshold with the best reward over that run's held-out reads: a caught error +1, a needless check -0.2, a silent error -5 (`--silent-cost`, `--check-cost`). A change is proposed only when its gain, resampled over pages, has a 95% lower bound above zero. `--outcomes FILE.json` takes outcomes from elsewhere, such as app scans once their corrections come back, so the same rule follows the reader month by month. Nothing changes the reader's weights.
@@ -213,6 +227,7 @@ Everything Studio creates lives in gitignored folders: `data/`, `work/`, `studio
 | `CARDSTUDIO_FOLD_WORKERS` | `5` | parallel cross-validation folds; use `1` for a large network on the GPU |
 | `CARDSTUDIO_NUMERAL_POOL` | `bangla` | synthetic digit pool: `bangla`, `latin` (MNIST) or `digits` (`data/digits.csv`) |
 | `CARDSTUDIO_DIGIT_SOURCES` | `mnist,bangladigit-20k,numtadb` | sources read from `data/digits.csv` by the `digits` pool |
+| `CARDSTUDIO_TRAIN_INPUT` | `crops` | `app`: train and cross-validate on what the app feeds its reader (printed lines erased) |
 | `CARDSTUDIO_FLAG_POLICY` | off | `1`: a new pack takes each field's `min_confidence` from the card's adopted flag policy (`flagpolicy.py adopt`) |
 | `CARDSTUDIO_REFEREE` | `studio/referee/model.pt` | the digit referee's weights (review evidence only; without them no referee reads) |
 | `CARDSTUDIO_DATASET_URL` | unset (sync off) | `s3://<bucket>/<prefix>` the card-scan datasets are exported under; with `CARDSTUDIO_DATASET_ENDPOINT` (https, or this machine), `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`, `_REQUIRE_MANIFEST` |

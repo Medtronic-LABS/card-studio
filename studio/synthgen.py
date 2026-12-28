@@ -248,13 +248,32 @@ def backgrounds(card):
                          for ri, c, f, crop in cleanup.cut_cells(blank, t, "none") if f in meta], rate or None)
 
 
-def sample(rng, pool, bgs, mix=None):
+LOOKALIKE = ("12", "79", "56", "37", "49")          # Bengali digit pairs the readers confuse (docs/digit-reader-plan.md): 1/2, 7/9, 5/6, 3/7, 4/9
+
+
+def lookalike(label, parts, rng, rate):
+    """The value with each digit, at `rate`, swapped for a look-alike of it (the same swap in the label and in the drawn parts, so the
+    label still says what is drawn). Ranges may break (a day of 39): pretraining needs the shapes, not plausible values."""
+    if rate <= 0: return label, parts
+    swap = {}
+    for i, ch in enumerate(label):
+        if ch.isdigit() and rng.random() < rate:
+            group = [g for g in LOOKALIKE if ch in g]
+            if group: swap[i] = rng.choice([d for d in rng.choice(group) if d != ch] or [ch])
+    if not swap: return label, parts
+    new = "".join(swap.get(i, ch) for i, ch in enumerate(label))
+    digits = iter(new[i] for i, ch in enumerate(label) if ch.isdigit())          # the parts hold the label's digits in order, with other separators
+    return new, tuple("".join(next(digits) if ch.isdigit() else ch for ch in p) for p in parts)
+
+
+def sample(rng, pool, bgs, mix=None, lookalike_rate=0.0):
     """One synthetic cell. mix: {(kind, layout): weight}. Backgrounds are chosen to suit the layout: a two-line layout takes a cell of a field that
-    has it when any exists, otherwise a plain cell; a plain layout takes a plain cell."""
+    has it when any exists, otherwise a plain cell; a plain layout takes a plain cell. lookalike_rate: share of digits swapped for a
+    look-alike (LOOKALIKE); 0 keeps the generator as it was."""
     mix = mix or DEFAULT_MIX; kind, layout = rng.choices(list(mix), list(mix.values()))[0]
     fit = [b for b in bgs if b["layout"] == layout] or [b for b in bgs if b["layout"] == "single"] or bgs
     if not fit: raise ValueError("no background cells: a card needs a blank card (add 5 or more scans) before synthetic cells can be drawn on it")
-    b = fit[rng.randrange(len(fit))]; label, parts = value(kind, rng)
+    b = fit[rng.randrange(len(fit))]; label, parts = lookalike(*value(kind, rng), rng, lookalike_rate)
     return {"image": damage(draw(b["image"], kind, layout, parts, pool, rng), rng), "kind": kind, "layout": layout, "label": label, "background": b}
 
 
