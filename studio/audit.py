@@ -23,12 +23,18 @@ DEFAULT_N = 250
 CORRECTED = "corrected by the reviewer"          # review.csv reason scan_review.relabel writes when the label changed
 
 
+def _known(card):
+    """The card's name as Studio lists it (the legacy card, or a folder name under studio/templates), never the caller's text; ValueError
+    for anything else. The file name is built from this, so a request can never point it outside studio/imports."""
+    names = [cards.LEGACY] + (sorted(d.name for d in cards.TEMPLATES.iterdir() if d.is_dir() and cards.NAME.match(d.name)) if cards.TEMPLATES.is_dir() else [])
+    for name in names:
+        if name == card: return name
+    raise ValueError("bad card name")
+
+
 def _path(card):
-    """studio/imports/audit_<card>.json. The card name must be a card name (cards.NAME), so it can never point outside the folder."""
-    if not isinstance(card, str) or not cards.NAME.match(card): raise ValueError("bad card name")
-    p = (corrections.IMPORTS / f"audit_{card}.json").resolve()
-    if p.parent != corrections.IMPORTS.resolve(): raise ValueError("bad card name")
-    return p
+    """studio/imports/audit_<card>.json for a card Studio knows."""
+    return corrections.IMPORTS / f"audit_{_known(card)}.json"
 
 
 def sample(card):
