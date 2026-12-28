@@ -175,20 +175,26 @@ def queue(card, show="needs_attention", source=None, order="field"):
     """Cells for the review screen. show: "needs_attention" (pending+flagged, default), "approved", "rejected", or "all".
     -> [{"page","field","col","label","status","reviewer","reviewed","reason","source", ...}, ...], sorted by field then page then col.
     A card-scan cell (source "scan") also carries what scan_review.evidence gathers: origin, the model's value and votes, this Studio's
-    reader's read, `agreed` and a priority. source "scan": only those cells. order "priority": the cells most likely wrong first.
+    reader's read, `agreed` and a priority. source "scan": only those cells; "audit": only the cells of the card's audit sample (audit.py),
+    each with its stratum. order "priority": the cells most likely wrong first.
     Calls `sync` first, so a freshly labeled or re-labeled cell is always current. "reason" comes from the review row when the
     cell was flagged with one, else from `suggest_flags` for a cell this call is about to show anyway (an approved/rejected cell
     already has a human decision recorded, so it is never worth the extra work)."""
     if show not in ("needs_attention", "approved", "rejected", "all"): raise ValueError('show must be needs_attention, approved, rejected or all')
-    if source not in (None, "", "scan"): raise ValueError('source must be scan or left out')
+    if source not in (None, "", "scan", "audit"): raise ValueError('source must be scan, audit or left out')
     if order not in ("field", "priority"): raise ValueError('order must be field or priority')
     sync(card)
     labeled = _current_labels(card)
     statuses = read(card)
     want = {"needs_attention": {"pending", "flagged"}, "approved": {"approved"}, "rejected": {"rejected"}, "all": set(STATUSES)}[show]
+    sampled = None
+    if source == "audit":
+        import audit
+        sampled = audit.cells(card)
     flags = suggest_flags(card) if show in ("needs_attention", "all") else {}
     out = []
     for key, label in labeled.items():
+        if sampled is not None and key not in sampled: continue
         st = statuses.get(key, {"status": "pending", "reviewer": "", "reviewed": "", "reason": ""})
         if st["status"] not in want: continue
         page, field, col = key
@@ -196,7 +202,8 @@ def queue(card, show="needs_attention", source=None, order="field"):
                     "reviewed": st["reviewed"], "reason": st["reason"] or flags.get(key, "")})
     out.sort(key=lambda r: (r["field"], r["page"], r["col"]))
     import scan_review
-    return scan_review.enrich(card, out, only_scan=source == "scan", order=order)
+    out = scan_review.enrich(card, out, only_scan=source in ("scan", "audit"), order=order)
+    return [{**c, "audit_stratum": sampled[(c["page"], c["field"], c["col"])]} for c in out] if sampled is not None else out
 
 
 def suggest_flags(card):

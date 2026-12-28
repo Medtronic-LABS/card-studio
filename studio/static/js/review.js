@@ -18,12 +18,15 @@ function rvScanNote(){const n=RV.scan,el=$('rvscannote');
 function rvVotes(c){if(!c.vote_values)return c.model_value?`Online model: <b>${esc(c.model_value)}</b>`:'';
  const v=c.vote_values.split('|').map(s=>s.trim()),lab=(c.label||'').trim();
  return 'Online model reads: '+v.map(x=>`<b${x!==lab?' class="warn"':''}>${x===''?'<i>nothing</i>':esc(x)}</b>`).join(' &middot; ')+(c.votes_agree===false?' <span class="warn">(they disagree)</span>':'')}
+function rvReferee(c){if(c.referee_text==null)return '';const v=c.referee_agrees;
+ return `Digit referee: <b${v===false?' class="warn"':''}>${c.referee_text===''?'<i>no digits</i>':esc(c.referee_text)}</b> <span class="tag">${v===true?'matches the label':v===false?'differs from the label':'unsure'}</span>`}
 function rvReader(c){if(c.reader_text==null)return '';const same=c.reader_text===(c.label||'');
  return `This Studio's reader: <b${same?'':' class="warn"'}>${c.reader_text===''?'<i>nothing</i>':esc(c.reader_text)}</b> <span class="tag">${Math.round(100*(c.reader_confidence||0))}% sure</span>`}
 function rvEvidence(c){if(c.source!=='scan')return '';
+ const audit=c.audit_stratum?`<div class="tag">Audit sample: ${esc(c.audit_stratum.split('|')[1])} &middot; approve it if the card says the same, correct it if not</div>`:'';
  const origin=c.origin==='corrected'?'the health worker typed this value':c.origin==='unchanged'?'the health worker left the model\'s value':c.origin==='reviewed'?'typed by a reviewer':'';
- return `<div class="tag">${[origin?`From the app: ${origin}`:'',rvVotes(c),rvReader(c)].filter(Boolean).join(' &nbsp;|&nbsp; ')}</div>`+
-  (c.status==='pending'||c.status==='flagged'?`<div class="tag ${c.priority<2?'warn':''}">${c.priority===3?'The model\'s reads and this reader agree with the label':esc(c.priority_reason.charAt(0).toUpperCase()+c.priority_reason.slice(1))}</div>`:'')}
+ return `<div class="tag">${[origin?`From the app: ${origin}`:'',rvVotes(c),rvReader(c),rvReferee(c)].filter(Boolean).join(' &nbsp;|&nbsp; ')}</div>`+
+  (c.status==='pending'||c.status==='flagged'?`<div class="tag ${c.priority<3?'warn':''}">${c.agreed?'The model\'s reads agree, and so does a second reader':esc(c.priority_reason.charAt(0).toUpperCase()+c.priority_reason.slice(1))}</div>`:'')+audit}
 function rvRender(){const el=$('rvlist');$('rvcount').textContent=`${RV.cells.length} cell${RV.cells.length===1?'':'s'}`;rvScanNote();
  if(!RV.cells.length){el.innerHTML='<div class="tag">Nothing here for this filter.</div>';return}
  el.innerHTML=RV.cells.map((c,i)=>`<div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)">

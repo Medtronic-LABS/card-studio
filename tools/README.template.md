@@ -102,7 +102,9 @@ A card-scan bundle (`studio/import_scans.py`) carries, per cell, the value the h
 
 - Every imported scan label arrives **pending**, with its origin (`unchanged` or `corrected`) kept beside it. Only a reviewer approves it (`studio/review.py`).
 - `cards.labels` returns a scan label only once it is approved, so training, cross-validation scores, the ship gate and comparisons leave unreviewed scan labels out.
-- `trainer.py --scan-labels all` trains on unreviewed scan labels too. Their reads go to `cv_predictions_unscored.json` and count in no score.
+- `trainer.py --scan-labels agreed` also trains on unreviewed scan labels the evidence agrees on: the model's votes agree, and this Studio's reader or the digit referee reads the same, and neither reads something else. `--scan-labels all` trains on every unreviewed one. Either way their reads go to `cv_predictions_unscored.json` and count in no score. Keep the default until the audit says agreed labels are right often enough.
+- **Digit referee** (`studio/referee.py`): an independent classifier of single Bengali digits (a small ResNet trained on NumtaDB and BanglaDigit, never on card cells). It splits a number, date or BP cell into glyphs and reads them; its verdict on a label is match, differ, or unsure (when the glyph count does not match the label's digits). Its weights are not in the repository: set `CARDSTUDIO_REFEREE` to the `model.pt`, or place it at `studio/referee/model.pt`. Without them there is simply no referee column.
+- **Audit** (`studio/audit.py`): `python studio/audit.py draw CARD [--n 250]` samples labels the health worker left unchanged, by field and by agreed or not; they appear on the Review tab as "Audit sample". `python studio/audit.py report CARD` shows how often reviewers kept them. Agreed labels may train unreviewed once the 95% lower bound of the share kept is at least 0.90 (about 37 decided agreed cells with none changed).
 - **Review** tab, "Card scans from the app": each waiting cell with its crop, what the app reported, the online model's reads, and this Studio's own reader's read (`studio/scan_review.py`). Cells whose reads disagree come first. The reviewer types what the card says and presses **Save and approve**; that label is kept if the same bundle is imported again.
 
 ## Card pack
@@ -190,6 +192,7 @@ Everything Studio creates lives in gitignored folders: `data/`, `work/`, `studio
 | `CARDSTUDIO_FOLD_WORKERS` | `5` | parallel cross-validation folds; use `1` for a large network on the GPU |
 | `CARDSTUDIO_NUMERAL_POOL` | `bangla` | synthetic digit pool: `bangla`, `latin` (MNIST) or `digits` (`data/digits.csv`) |
 | `CARDSTUDIO_DIGIT_SOURCES` | `mnist,bangladigit-20k,numtadb` | sources read from `data/digits.csv` by the `digits` pool |
+| `CARDSTUDIO_REFEREE` | `studio/referee/model.pt` | the digit referee's weights (review evidence only; without them no referee reads) |
 | `CARDSTUDIO_DATASET_URL` | unset (sync off) | `s3://<bucket>/<prefix>` the card-scan datasets are exported under; with `CARDSTUDIO_DATASET_ENDPOINT` (https, or this machine), `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`, `_REQUIRE_MANIFEST` |
 | `CARDSTUDIO_MLFLOW` | on | `0` stops logging training runs to MLflow |
 | `CARDSTUDIO_STUDIO_DIR` | `studio/` | studio folder whose runs and experiments MLflow logs |
@@ -223,6 +226,7 @@ Run `python tools/leakcheck.py .` before every commit; it checks the whole tree,
 | `python studio/scans.py add auto FOLDER` | match, straighten and cut a batch of scans or PDFs |
 | `python studio/trainer.py RUN --card CARD [--settings S] [--val-frac F --test-frac F] [--scan-labels approved\|all] [--resume]` | train, gate and export outside the UI |
 | `python studio/testset.py reserve CARD [--name N] [--role gate\|forgetting-slice] [--source scan]` / `extend CARD` / `score CARD [RUN] [--set N]` / `status CARD` | reserve, grow and score held-out test sets |
+| `python studio/audit.py draw CARD [--n 250]` / `report CARD` | sample unchanged card-scan labels for a reviewer, then measure how often they were right |
 | `python studio/retrain_loop.py --card CARD [--dry-run] [--manual] [--no-sync]` | one pass of the retraining loop: sync, purge, import, train when triggered, compare; stops before approval |
 | `python studio/promote.py compare CANDIDATE_RUN BASELINE_RUN` / `approve CANDIDATE_RUN --by INITIALS [--override WHY]` | check whether a candidate reader beats a baseline cell by cell; a person signs the decision |
 | `python -m studio.import_scans BUNDLE.zip` | import a card-scan training bundle: align each photo, cut the visit's cells, queue the labels for review |

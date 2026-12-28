@@ -296,7 +296,7 @@ def _imported(card):
             if (r.get("pack") or LEGACY) == pid]
 
 
-SCAN_LABELS = ("approved", "all")          # which card-scan labels (corrections.SCAN_SOURCE) labels() returns
+SCAN_LABELS = ("approved", "agreed", "all")          # which card-scan labels (corrections.SCAN_SOURCE) labels() returns
 
 
 def imported_crop(card, page, field, col):
@@ -317,7 +317,10 @@ def labels(card, holdout=False, min_status=None, scan_labels="approved"):
     review.csv counts as pending. See `review.sync`/`review.migrate` for how that file gets populated.
     scan_labels: a label that came from a card scan (import_scans.py: the value an SK left or typed in the app, which nobody has checked
     against the card) is returned only once a reviewer approved it ("approved", the default), so training, cross-validation scores, the
-    ship gate and every comparison leave unreviewed scan labels out. "all" returns them too (trainer.py then keeps them out of the scores)."""
+    ship gate and every comparison leave unreviewed scan labels out. "agreed" also returns the unreviewed ones the evidence agrees on
+    (scan_review.agreed_cells: the model's votes agree and the card reader or the digit referee reads the same). "all" returns every one.
+    With "agreed" or "all", trainer.py keeps the unreviewed ones out of the scores. Use "agreed" only once the audit (review.py audit)
+    shows agreed labels are right often enough."""
     if scan_labels not in SCAN_LABELS: raise ValueError(f"scan_labels must be one of {', '.join(SCAN_LABELS)}")
     rows, bad = _labels(card)
     held = holdout_pages(card)
@@ -325,6 +328,9 @@ def labels(card, holdout=False, min_status=None, scan_labels="approved"):
     status = None
     if scan_labels != "all":
         unreviewed = unreviewed_scan_cells(card)
+        if unreviewed and scan_labels == "agreed":
+            import scan_review
+            unreviewed -= scan_review.agreed_cells(card)
         if unreviewed: rows = [r for r in rows if (r["page"], r["row"], r["col"]) not in unreviewed]
     if min_status is not None:
         import review
