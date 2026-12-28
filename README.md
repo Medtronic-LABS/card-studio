@@ -79,6 +79,47 @@ The Architecture tab shows the tensor shapes per layer, export compatibility per
 - **Run control:** Stop (save and exit), Resume (new process from checkpoints), Pause (`PAUSE` file: folds hold at the end of an epoch with the process alive).
 - **Quality analysis** (Model quality tab): failure browser, calibration (ECE, recalibration), risk-coverage, confusions, flag-policy tuner, provenance, paired comparison between runs (`analysis.py`, `mlstats.py`).
 
+### Test sets
+
+A card can hold several named test sets (`studio/testset.py`, `cards.make_holdout`). Each is drawn once, by whole writers when writer codes exist, and no training, tuning or comparison reads its pages.
+
+- `--role forgetting-slice`: a set drawn from cells an earlier reader trained on. Its score is indicative only: it shows whether a new reader got worse on old cards.
+- `--source scan`: a set drawn only from card-scan pages. A scan label counts only once a reviewer approved it, so this set holds reviewer-verified cells. It is the gate for a new reader once 20 or more writers have scans.
+- `extend`: puts a share of the writers who are new since the set was drawn into it. No page and no writer already placed is moved, so an earlier reader stays clean of the pages it is scored on. It needs at least 5 new writers.
+
+### Promoting a new reader
+
+`studio/promote.py compare CANDIDATE_RUN BASELINE_RUN` pairs the two runs' cross-validation reads cell by cell and writes `promotion.json` and `promotion.md` into the candidate's run folder.
+
+- **Comparable runs.** Both are runs of the same card that start from the same base weights (the pretrained reader, not the shipped pack, which has already seen the older labels): the baseline on the labels before the new data, the candidate on old plus new. Runs that start from different weights or networks are refused.
+- **Pass.** On number, date and BP cells the candidate wins by a one-sided exact McNemar test at 0.05, with at least 10 cells the two runs read differently. Tick fields are left out of this test: they are near 100% and would hide the result.
+- **Block.** Any field, or any named test set, where the baseline wins by the same test.
+- **Watch.** A field or set that is down by more than 2 points without that being significant is listed for the approver; it does not block.
+- **Approve.** `approve CANDIDATE_RUN --by INITIALS` records who signed. A gate that did not pass needs `--override "why"`. Nothing is published or uploaded: installing the pack on a phone stays a manual step.
+
+### Retraining loop
+
+`python studio/retrain_loop.py --card CARD [--dry-run] [--manual] [--no-sync]` runs one pass and stops before any approval.
+
+1. **Sync.** Lists the object store the card-scan datasets are exported to and downloads the parts not imported yet (`studio/bucket_sync.py`). Off unless `CARDSTUDIO_DATASET_URL` is set. Read-only: the module lists and downloads, nothing else.
+2. **Purge.** Scans the store lists in `purged.json` lose their labels, crops, review rows and reader reads here.
+3. **Import.** Each part goes through the card-scan importer; the zip is deleted afterwards.
+4. **Trigger.** A run starts only when enough newly approved labels exist. Imported scan labels are pending until a reviewer approves them, so new data alone never starts a run.
+5. **Train and compare.** Two cross-validation runs from the same base weights (candidate: today's labels; baseline: the previous snapshot's pages), then the promotion check above.
+
+The pass never approves, builds a pack or uploads. `--dry-run` lists what steps 1 to 4 would do and changes nothing. One heavy job runs at a time: the loop and Studio's Train button share a lock file. `GET /api/loop/status` returns the last pass; `POST /api/loop/run` starts one.
+
+A month may carry a manifest (`<yyyy-mm>.json`: each part's name, bytes and sha256). When it does, only listed parts are taken and each must match; `CARDSTUDIO_DATASET_REQUIRE_MANIFEST=1` refuses a month without one. The sync needs `boto3`, installed only on the machine that runs the loop. Do not point it at a bucket before the data owner has approved the use.
+
+### Card-scan labels
+
+A card-scan bundle (`studio/import_scans.py`) carries, per cell, the value the health worker left unchanged or typed in the app. Nobody has checked that value against the card, so:
+
+- Every imported scan label arrives **pending**, with its origin (`unchanged` or `corrected`) kept beside it. Only a reviewer approves it (`studio/review.py`).
+- `cards.labels` returns a scan label only once it is approved, so training, cross-validation scores, the ship gate and comparisons leave unreviewed scan labels out.
+- `trainer.py --scan-labels all` trains on unreviewed scan labels too. Their reads go to `cv_predictions_unscored.json` and count in no score.
+- **Review** tab, "Card scans from the app": each waiting cell with its crop, what the app reported, the online model's reads, and this Studio's own reader's read (`studio/scan_review.py`). Cells whose reads disagree come first. The reviewer types what the card says and presses **Save and approve**; that label is kept if the same bundle is imported again.
+
 ## Card pack
 
 A `.cardpack` is a zip with `manifest.json`, `template.png`, `grid.json`, `fields.json`, `reader.onnx`, `fallback.json` and optionally `reader.tflite`. Every file is sha256-hashed in the manifest. The app refuses a pack whose hashes, class list or held-out evidence do not check out. Packs are versioned per card; a new card is a new pack, not new app code. Format and rules: [`cardpack/CARDPACK.md`](cardpack/CARDPACK.md).
@@ -164,6 +205,7 @@ Everything Studio creates lives in gitignored folders: `data/`, `work/`, `studio
 | `CARDSTUDIO_FOLD_WORKERS` | `5` | parallel cross-validation folds; use `1` for a large network on the GPU |
 | `CARDSTUDIO_NUMERAL_POOL` | `bangla` | synthetic digit pool: `bangla`, `latin` (MNIST) or `digits` (`data/digits.csv`) |
 | `CARDSTUDIO_DIGIT_SOURCES` | `mnist,bangladigit-20k,numtadb` | sources read from `data/digits.csv` by the `digits` pool |
+| `CARDSTUDIO_DATASET_URL` | unset (sync off) | `s3://<bucket>/<prefix>` the card-scan datasets are exported under; with `CARDSTUDIO_DATASET_ENDPOINT` (https, or this machine), `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`, `_REQUIRE_MANIFEST` |
 | `CARDSTUDIO_MLFLOW` | on | `0` stops logging training runs to MLflow |
 | `CARDSTUDIO_STUDIO_DIR` | `studio/` | studio folder whose runs and experiments MLflow logs |
 | `CARDPACK_SYNTHETIC` | unset | `1` makes the pack tests use the synthetic pack |
@@ -194,7 +236,11 @@ Run `python tools/leakcheck.py .` before every commit; it checks the whole tree,
 | Command | Does |
 |---|---|
 | `python studio/scans.py add auto FOLDER` | match, straighten and cut a batch of scans or PDFs |
-| `python studio/trainer.py RUN --card CARD [--settings S] [--val-frac F --test-frac F] [--resume]` | train, gate and export outside the UI |
+| `python studio/trainer.py RUN --card CARD [--settings S] [--val-frac F --test-frac F] [--scan-labels approved\|all] [--resume]` | train, gate and export outside the UI |
+| `python studio/testset.py reserve CARD [--name N] [--role gate\|forgetting-slice] [--source scan]` / `extend CARD` / `score CARD [RUN] [--set N]` / `status CARD` | reserve, grow and score held-out test sets |
+| `python studio/retrain_loop.py --card CARD [--dry-run] [--manual] [--no-sync]` | one pass of the retraining loop: sync, purge, import, train when triggered, compare; stops before approval |
+| `python studio/promote.py compare CANDIDATE_RUN BASELINE_RUN` / `approve CANDIDATE_RUN --by INITIALS [--override WHY]` | check whether a candidate reader beats a baseline cell by cell; a person signs the decision |
+| `python -m studio.import_scans BUNDLE.zip` | import a card-scan training bundle: align each photo, cut the visit's cells, queue the labels for review |
 | `python studio/pretrained.py make NAME` / `list` | build or list synthetic starting weights |
 | `python studio/tflite_export.py add PACK.cardpack` | add a TFLite reader to a pack |
 | `python studio/labelstudio.py start` | optional local Label Studio for shared labelling |

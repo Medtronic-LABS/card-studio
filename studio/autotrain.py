@@ -43,7 +43,7 @@ def snapshot(card, reason="manual"):
         w = writers.get(p)
         if w: writer_pages[w] = writer_pages.get(w, 0) + 1
     v = (snapshot_versions(card) or [0])[-1] + 1
-    rec = {"version": v, "card": card, "created": time.strftime("%Y-%m-%d %H:%M"), "reason": reason,
+    rec = {"version": v, "card": card, "created": time.strftime("%Y-%m-%d %H:%M"), "reason": reason, "scan_labels": "approved",
            "n_cells": len(rows), "n_pages": len(pages), "pages": pages, "writer_pages": writer_pages}
     d = _dir(card); d.mkdir(parents=True, exist_ok=True)
     (d / f"v{v}.json").write_text(json.dumps(rec, indent=1))

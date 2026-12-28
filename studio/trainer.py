@@ -16,10 +16,15 @@ CONFIG_NAMES = ("light_lr3e-4", "light_lr1e-4", "nbaug_lr1e-4")     # the keys o
 SEED = 20261103
 
 
-def merge_labels(out, card=cards.LEGACY, dropped=None):
+def merge_labels(out, card=cards.LEGACY, dropped=None, scan_labels="approved", only_pages=None):
     """All labels for the card (cards.labels: later sources win, imports from phones / Label Studio included) written to `out`.
-    A row with a `crop` path is read from there; anc rows without one use work/crops. `dropped` receives the counts of rows left out."""
-    rows, problems = cards.labels(card)
+    A row with a `crop` path is read from there; anc rows without one use work/crops. `dropped` receives the counts of rows left out.
+    scan_labels: "approved" leaves out card-scan labels no reviewer approved; "all" trains on them too, and merge_labels.unscored then
+    holds their cells so the caller keeps them out of every score. only_pages: keep only the labels on these pages (the retraining
+    loop's baseline: the labels as they were at an earlier dataset snapshot)."""
+    rows, problems = cards.labels(card, scan_labels=scan_labels)
+    if only_pages is not None: rows = [r for r in rows if r["page"] in only_pages]
+    merge_labels.unscored = cards.unreviewed_scan_cells(card) if scan_labels == "all" else set()
     if dropped is not None: dropped.update(problems)
     train_rows, merge_labels.layouts = subcells.expand(card, rows, dropped)       # a two-line cell is trained as its two pieces
     with open(out, "w", newline="") as fh:
@@ -170,6 +175,8 @@ def main():
     ap.add_argument("--cv-only", action="store_true", help="stop after cross-validation: write cv_predictions.json and a short results.json, train no final reader and write no pack (what seed experiments use)")
     ap.add_argument("--settings", default=None, help="JSON file: {\"preset\": ..., \"hp\": {every training value}, \"arch\": a preset name or an architecture spec (htr.normalize)}; see settings.py")
     ap.add_argument("--card", default=cards.LEGACY); ap.add_argument("--pretrained", default="auto", help="starting weights: auto (studio/pretrained/DEFAULT, else legacy), legacy, or a name from pretrained.py list"); ap.add_argument("--max-epochs", type=int, default=300, help="cap per CV fold (lower only for a quick trial)")
+    ap.add_argument("--scan-labels", default="approved", choices=cards.SCAN_LABELS, help="card-scan labels (import_scans.py) to train on: approved = only those a reviewer approved (default); all = unreviewed ones too, trained on but never scored (they go to cv_predictions_unscored.json)")
+    ap.add_argument("--only-pages", default=None, help="JSON file with a list of page ids: train and cross-validate on the labels of these pages only (retrain_loop.py's baseline run)")
     ap.add_argument("--resume", action="store_true", help="continue a stopped or failed run from RUN_DIR/checkpoints (RUN_DIR/trainer_args.json holds everything else; no other option may be given)")
     ap.add_argument("--val-frac", type=float, default=None, help="with --test-frac: one fixed train/validation/test split by writer instead of 5-fold cross-validation (the fraction of writers used for early stopping)")
     ap.add_argument("--test-frac", type=float, default=None, help="with --val-frac: the fraction of writers held out as the test part, scored once by a model that never saw them")
@@ -203,7 +210,11 @@ def main():
         weights, wrec = pretrained.resolve(a.pretrained, arch)      # fails early, with the reason, when the weights cannot be used (or were made for another network)
         status("labels", f"starting weights: {wrec['name']}" + (f" ({wrec['note']})" if wrec.get("note") else "") + f" · network: {sett['arch_label']}")
         merged = run / "merged_labels.csv"; dropped = {}; old_sha = hashlib.sha256(merged.read_bytes()).hexdigest() if a.resume and merged.exists() else None
-        rows = merge_labels(merged, a.card, dropped); layouts = merge_labels.layouts
+        only = None
+        if a.only_pages:
+            try: only = set(json.loads(Path(a.only_pages).read_text()))
+            except (OSError, ValueError, TypeError): raise ValueError(f"--only-pages: {a.only_pages} is not a JSON list of page ids")
+        rows = merge_labels(merged, a.card, dropped, a.scan_labels, only); layouts = merge_labels.layouts; unscored = merge_labels.unscored
         if old_sha and old_sha != hashlib.sha256(merged.read_bytes()).hexdigest(): raise ValueError("the labels changed since this run stopped: its checkpoints no longer match; start a new run")
         whole = {(r["page"], r["row"], r["col"]): r["label"] for r in rows}
         with open(merged, newline="") as fh: n_train = sum(1 for _ in csv.DictReader(fh))
@@ -259,11 +270,15 @@ def main():
         assert len(preds) == n_expect and len({(p["page"], p["row"], p["col"]) for p in preds}) == n_expect
         parts_preds = preds; preds = subcells.compose(preds, layouts, whole) if layouts else preds       # two-line cells are scored as whole cells
         assert len(preds) == (sum(1 for r in rows if r["page"] in test_set) if fixed else len(rows)) or layouts, "every labeled cell must have exactly one cross-validation read"
+        if unscored:      # unreviewed card-scan labels were trained on (--scan-labels all): their reads are kept apart and count in no score
+            json.dump([p for p in preds if (p["page"], p["row"], p["col"]) in unscored], open(run / "cv_predictions_unscored.json", "w"))
+            preds = [p for p in preds if (p["page"], p["row"], p["col"]) not in unscored]
+            if not preds: raise ValueError("every labeled cell is an unreviewed card-scan label: nothing to score (approve some in the review queue first)")
         cv = metrics(preds); overall = metrics([dict(p, row="ALL") for p in preds])["ALL"]
         epochs = int(statistics.median(bests))
         if a.cv_only:
             json.dump(preds, open(run / "cv_predictions.json", "w"))
-            json.dump(dict(card=a.card, cv_only=True, seed=a.seed, settings=sett["record"], early_stopping=early, checkpoints=ck_rec, cv_all=overall, best_epochs=sorted(bests), n_cells=len(rows), n_pages=len(pages), split_unit=unit, **({"split": split_rec} if fixed else {}), minutes=round((time.time() - t0) / 60, 1),
+            json.dump(dict(card=a.card, scan_labels=a.scan_labels, unscored_cells=len(unscored), cv_only=True, seed=a.seed, pretrained={"name": wrec["name"], "sha256": pretrained.sha256(weights)[:16] if weights else None}, settings=sett["record"], early_stopping=early, checkpoints=ck_rec, cv_all=overall, best_epochs=sorted(bests), n_cells=len(rows), n_pages=len(pages), split_unit=unit, **({"split": split_rec} if fixed else {}), minutes=round((time.time() - t0) / 60, 1),
                            fields=[dict(field=k, **v) for k, v in sorted(cv.items(), key=lambda kv: -kv[1]["n"])]), open(run / "results.json", "w"), indent=1)
             status("done", "cross-validation only: no final reader and no pack"); return
         status("final", f"training the reader on all {len(pages)} pages for {epochs} epochs (median best epoch of the folds)", cv_done=K)
@@ -335,7 +350,7 @@ def main():
         errs = cp.validate(out_pack)
         crops_note = "stored gray crops (work/crops) or imported crops" if a.card == cards.LEGACY else f"stored gray crops (studio/cards/{a.card}/crops) or imported crops"
         overall_greedy = overall; overall = metrics([dict(p, row="ALL", pred=p["pred_grammar"] if dec.get(p["row"], {}).get("decode") == "grammar" else p["pred"]) for p in preds])["ALL"]
-        res = dict(card=a.card, pretrained={"name": wrec["name"], "sha256": pretrained.sha256(weights)[:16] if weights else None, "images": wrec.get("images"), "epochs": wrec.get("epochs"), "generator": wrec.get("generator")}, cv_all_greedy=overall_greedy, decode=dec, split_unit=unit, split_units=n_units, dropped_labels=dropped, config=a.config, settings=sett["record"], early_stopping=early, checkpoints=ck_rec, target=a.target, min_n=a.min_n, n_cells=len(rows), n_pages=len(pages), folds=[len(f) for f in folds], **({"split": split_rec} if fixed else {}), best_epochs=sorted(bests),
+        res = dict(card=a.card, scan_labels=a.scan_labels, unscored_cells=len(unscored), pretrained={"name": wrec["name"], "sha256": pretrained.sha256(weights)[:16] if weights else None, "images": wrec.get("images"), "epochs": wrec.get("epochs"), "generator": wrec.get("generator")}, cv_all_greedy=overall_greedy, decode=dec, split_unit=unit, split_units=n_units, dropped_labels=dropped, config=a.config, settings=sett["record"], early_stopping=early, checkpoints=ck_rec, target=a.target, min_n=a.min_n, n_cells=len(rows), n_pages=len(pages), folds=[len(f) for f in folds], **({"split": split_rec} if fixed else {}), best_epochs=sorted(bests),
                    final_epochs=epochs, cv_all=overall, parity=parity, tflite=tfl, minutes=round((time.time() - t0) / 60, 1),
                    fields=[dict(field=k, **v, decode=dec.get(k, {}).get("decode", "greedy"), status=gate.get(k, ("needs-review", ""))[0], reason=gate.get(k, ("", ""))[1]) for k, v in sorted(cv.items(), key=lambda kv: -kv[1]["n"])],
                    unlabeled_fields=[f["key"] for f in fld["fields"] if f["key"] not in cv],

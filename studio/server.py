@@ -240,6 +240,9 @@ def start_training(req):
         raise ValueError("a training run is already in progress")
     if _seed["proc"] is not None and _seed["proc"].poll() is None:
         raise ValueError("a seed experiment is running: one heavy job at a time")
+    import trainlock
+    held = trainlock.holder()
+    if held is not None: raise ValueError(f"the {held.get('owner', 'another job')} is training (since {held.get('started', '?')}): one heavy job at a time")
     target, min_n, card = float(req.get("target", 85)), int(req.get("min_n", 20)), str(req.get("card", cards.LEGACY))
     if not (50 <= target <= 100) or not (1 <= min_n <= 1000):
         raise ValueError("target must be 50-100 and min_n 1-1000")
@@ -265,7 +268,25 @@ def start_training(req):
     if sett:
         (d / "settings.json").write_text(json.dumps(sett, indent=1)); cmd += ["--settings", str(d / "settings.json")]
     _proc = subprocess.Popen(cmd, stdout=open(d / "log.txt", "w"), stderr=subprocess.STDOUT, cwd=str(HERE)); _cur["dir"] = d
+    trainlock.acquire("training started in Studio", _proc.pid)          # held while the trainer lives, so the retraining loop waits its turn
     return {"run": d.name, "card": card}
+
+
+_loop = {"proc": None}
+
+
+def start_loop(req):
+    """Start one pass of the retraining loop (retrain_loop.py) in the background. It stops before any approval."""
+    import trainlock
+    card = str(req.get("card", cards.LEGACY))
+    if not cards.exists(card): raise ValueError("no such card")
+    if _loop["proc"] is not None and _loop["proc"].poll() is None: raise ValueError("a pass of the retraining loop is already running")
+    held = trainlock.holder()
+    if held is not None: raise ValueError(f"the {held.get('owner', 'another job')} is training: one heavy job at a time")
+    cmd = [sys.executable, str(HERE / "retrain_loop.py"), "--card", card] + (["--manual"] if req.get("manual") is True else []) + (["--dry-run"] if req.get("dry_run") is True else [])
+    (HERE / "datasets").mkdir(exist_ok=True)
+    _loop["proc"] = subprocess.Popen(cmd, stdout=open(HERE / "datasets" / "loop_log.txt", "w"), stderr=subprocess.STDOUT, cwd=str(HERE))
+    return {"started": True, "card": card}
 
 
 _cur = {"dir": None}                       # the run directory of the process in _proc
@@ -628,17 +649,23 @@ class H(BaseHTTPRequestHandler):
         if m:
             import review
             q = parse_qs(urlparse(self.path).query)
-            try: return self._send(200, {"cells": review.queue(m[1], q.get("show", ["needs_attention"])[0])})
+            try: return self._send(200, {"cells": review.queue(m[1], q.get("show", ["needs_attention"])[0], q.get("source", [None])[0], q.get("order", ["field"])[0]), "scan_cells": len(cards.unreviewed_scan_cells(m[1]))})
             except KeyError as e: return self._err(404, str(e).strip("'\""))
             except ValueError as e: return self._err(400, str(e))
         m = re.fullmatch(r"/api/card/([\w-]{1,40})/crop/(\w{1,40})/(c\d{1,2})/([\w-]{1,40})\.png", p)
         if m:
             try: return self._send(200, labeling.crop_path(m[1], m[2], m[3], m[4]).read_bytes(), "image/png")
-            except KeyError as e: return self._err(404, str(e).strip("'\""))
+            except KeyError as e:
+                crop = cards.imported_crop(m[1], m[4], m[2], m[3]) if cards.exists(m[1]) else None          # the first card (anc) has no labeling folder: its imported cells are still shown
+                return self._send(200, crop.read_bytes(), "image/png") if crop else self._err(404, str(e).strip("'\""))
         m = re.fullmatch(r"/api/card/([\w-]{1,40})/scan/([\w-]{1,40})\.png", p)
         if m:
             try: return self._send(200, scans.overlay(m[1], m[2]), "image/png")
             except (KeyError, ValueError) as e: return self._err(404, str(e).strip("'\""))
+        if p == "/api/loop/status":          # the retraining loop: its last pass, the dataset sync and who is training
+            import retrain_loop
+            st = retrain_loop.status(parse_qs(urlparse(self.path).query).get("card", [cards.LEGACY])[0])
+            return self._send(200, {**st, "running": _loop["proc"] is not None and _loop["proc"].poll() is None})
         if p == "/api/runs": return self._send(200, history.list_runs())
         if p == "/api/runs/compare":
             q = parse_qs(urlparse(self.path).query)
@@ -723,6 +750,7 @@ class H(BaseHTTPRequestHandler):
             if self.path == "/api/train/start": return self._send(200, start_training(json.loads(body or b"{}")))
             if self.path == "/api/train/settings/check": return self._send(200, check_settings(json.loads(body or b"{}")))
             if self.path == "/api/train/stop": return self._send(200, stop_training())
+            if self.path == "/api/loop/run": return self._send(200, start_loop(json.loads(body or b"{}")))
             if self.path == "/api/mlflow/open":                     # log new runs in the background, start the UI (127.0.0.1) if it is down, -> its address
                 try: mlflow_sync.sync_background(); return self._send(200, mlflow_sync.start_ui())
                 except RuntimeError as e: return self._err(503, str(e))
@@ -799,11 +827,16 @@ class H(BaseHTTPRequestHandler):
                 if m[2] == "label": return self._send(200, labeling.save(m[1], *cell, str(r.get("label", "")), str(r.get("note", "")), bool(r.get("confirm"))))
                 if m[2] == "label/clear": return self._send(200, labeling.clear(m[1], *cell))
                 return self._send(200, labeling.set_field(m[1], str(r.get("key", "")), str(r.get("kind", "")), r.get("range"), r.get("layout")))
-            m = re.fullmatch(r"/api/card/([\w-]{1,40})/review/(set|migrate)", self.path)
+            m = re.fullmatch(r"/api/card/([\w-]{1,40})/review/(set|migrate|relabel)", self.path)
             if m:
                 import review
                 if m[2] == "migrate": return self._send(200, review.migrate(m[1]) or {"skipped": "review.csv already exists"})
                 r = json.loads(body or b"{}")
+                if m[2] == "relabel":          # the reviewer types what a card-scan cell really says: the label is replaced and approved
+                    import scan_review
+                    try: return self._send(200, scan_review.relabel(m[1], str(r.get("page", "")), str(r.get("field", "")), str(r.get("col", "")), str(r.get("label", "")), str(r.get("reviewer", ""))))
+                    except (KeyError, LookupError) as e: return self._err(404, str(e).strip("'\""))
+                    except ValueError as e: return self._err(400, str(e))
                 try:
                     return self._send(200, review.set_status(m[1], str(r.get("page", "")), str(r.get("field", "")), str(r.get("col", "")),
                                                               str(r.get("status", "")), str(r.get("reviewer", "")), str(r.get("reason", ""))))

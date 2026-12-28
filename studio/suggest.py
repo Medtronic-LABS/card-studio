@@ -65,19 +65,13 @@ def status(card):
             "stale": pack is not None and (not f.exists() or stored != name or newer_cells)}
 
 
-def make(card):
-    """Read every inked cell of the card with the suggesting reader and store what it says. -> {reader, own_reader, cells, skipped_text_fields, seconds}."""
-    import labeling
-    labeling._card(card); pack_path, own = source_pack(card)
-    if pack_path is None: raise ValueError("no trained reader in cardpack/out yet: label some cells by hand and train once, then suggestions can start")
-    pk = cleanup.load_pack(pack_path); r = pk.man["reader"]["input"]; h, w = r["height"], r["width"]; t0 = time.time()
-    masks = cards.masks(card); kinds = {f["key"]: f["kind"] for f in cards.fields(card)}
-    layouts = {f["key"]: f["layout"] for f in cards.fields(card)}
-    todo = [k for k, ink in labeling._cells(card).items() if ink and k[1] in masks and (own or kinds[k[1]] != "text") and layouts[k[1]] == "single"]       # two-line cells are not suggested: the whole-cell reader cannot read them
-    rows = []
-    for i in range(0, len(todo), BATCH):
-        chunk = [(k, _input(cards.crops_dir(card) / k[1] / k[2] / f"{k[0]}.png", h, w)) for k in todo[i:i + BATCH]]
-        chunk = [(k, x) for k, x in chunk if x is not None]
+def read_cells(pk, card, items):
+    """Read stored crops with a loaded pack's reader, as the trainer reads them. items: [((page, field, visit), crop path)].
+    -> [{page, row, col, text, confidence, source}]; a crop that cannot be opened is left out."""
+    r = pk.man["reader"]["input"]; h, w = r["height"], r["width"]; masks = cards.masks(card); rows = []
+    for i in range(0, len(items), BATCH):
+        chunk = [(k, _input(p, h, w)) for k, p in items[i:i + BATCH]]
+        chunk = [(k, x) for k, x in chunk if x is not None and k[1] in masks]
         if not chunk: continue
         lg = pk.session.run([pk.out_name], {pk.in_name: np.stack([x for _, x in chunk])[:, None]})[0]        # [T, B, classes]
         for j, (k, _) in enumerate(chunk):
@@ -89,6 +83,19 @@ def make(card):
                     text, margin, post = constrained.decode_full(lg[:, j], masks[k[1]], spec["kind"], spec.get("range"), (spec.get("date") or {}).get("years")); conf = grammar.confidence(margin, post, spec.get("grammar_confidence", "margin"))
                 except ImportError: pass
             rows.append({"page": k[0], "row": k[1], "col": k[2], "text": text, "confidence": round(conf, 4), "source": pk.name})
+    return rows
+
+
+def make(card):
+    """Read every inked cell of the card with the suggesting reader and store what it says. -> {reader, own_reader, cells, skipped_text_fields, seconds}."""
+    import labeling
+    labeling._card(card); pack_path, own = source_pack(card)
+    if pack_path is None: raise ValueError("no trained reader in cardpack/out yet: label some cells by hand and train once, then suggestions can start")
+    pk = cleanup.load_pack(pack_path); t0 = time.time()
+    masks = cards.masks(card); kinds = {f["key"]: f["kind"] for f in cards.fields(card)}
+    layouts = {f["key"]: f["layout"] for f in cards.fields(card)}
+    todo = [k for k, ink in labeling._cells(card).items() if ink and k[1] in masks and (own or kinds[k[1]] != "text") and layouts[k[1]] == "single"]       # two-line cells are not suggested: the whole-cell reader cannot read them
+    rows = read_cells(pk, card, [(k, cards.crops_dir(card) / k[1] / k[2] / f"{k[0]}.png") for k in todo])
     d = cards.CARDS / card; tmp = d / "suggestions.csv.tmp"
     with open(tmp, "w", newline="") as fh:
         wr = csv.DictWriter(fh, COLS); wr.writeheader(); wr.writerows(rows)

@@ -206,5 +206,7 @@ def crop_path(card, field, visit, page):
     _card(card)
     if not (cards.PAGE.match(page) and cards.COL.match(visit) and re.fullmatch(r"[A-Za-z0-9_]{1,40}", field)): raise KeyError("no such cell")
     p = cards.crops_dir(card) / field / visit / f"{page}.png"
-    if not p.exists(): raise KeyError("no such cell")
+    if p.exists(): return p
+    p = cards.imported_crop(card, page, field, visit)          # a cell that came with an import keeps its crop under studio/imports
+    if p is None: raise KeyError("no such cell")
     return p

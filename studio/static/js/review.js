@@ -1,21 +1,40 @@
 /* Review tab: approve, reject or flag a labeled cell before it can train on (studio/review.py). A rejected cell never trains; a
-pending or flagged one is held out until a person decides. */
-let RV={card:null,show:'needs_attention',cells:[]};
+pending or flagged one is held out until a person decides.
+A label that came from a card scan in the app (studio/import_scans.py) is the value a health worker left or typed: nobody has checked it
+against the card. For those cells the row also shows what the app reported, the online model's reads, this Studio's own reader's read
+(studio/scan_review.py), and a box to type what the card really says. "Card scans from the app" lists them, most likely wrong first. */
+let RV={card:null,show:'needs_attention',source:'',cells:[],scan:0};
 async function rvInit(){try{const cs=await api('/api/cards'),sel=$('rvcard'),cur=sel.value;
  sel.innerHTML=cs.filter(c=>!c.error).map(c=>`<option value="${esc(c.id)}">${esc(c.id)}</option>`).join('');
  sel.value=[...sel.options].some(o=>o.value===cur)?cur:(RV.card&&[...sel.options].some(o=>o.value===RV.card)?RV.card:(cs[0]||{}).id||'');
  RV.card=sel.value;rvLoad()}catch(e){$('rvlist').innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
 function rvCard(v){RV.card=v;rvLoad()}
 function rvShowSet(v){RV.show=v;rvLoad()}
+function rvSourceSet(v){RV.source=v;rvLoad()}
 async function rvLoad(){if(!RV.card)return;const el=$('rvlist');el.innerHTML='<div class="tag">Loading…</div>';
- try{const r=await api(`/api/card/${encodeURIComponent(RV.card)}/review?show=${RV.show}`);RV.cells=r.cells;rvRender()}catch(e){el.innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
-function rvRender(){const el=$('rvlist');$('rvcount').textContent=`${RV.cells.length} cell${RV.cells.length===1?'':'s'}`;
+ try{const r=await api(`/api/card/${encodeURIComponent(RV.card)}/review?show=${RV.show}${RV.source?`&source=${RV.source}&order=priority`:''}`);RV.cells=r.cells;RV.scan=r.scan_cells||0;rvRender()}catch(e){el.innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
+function rvScanNote(){const n=RV.scan,el=$('rvscannote');
+ el.innerHTML=n?`<b>${n}</b> label${n===1?'':'s'} from card scans in the app ${n===1?'is':'are'} waiting for a reviewer and ${n===1?'does':'do'} not train or score until approved.${RV.source?'':' <a onclick="$(\'rvsource\').value=\'scan\';rvSourceSet(\'scan\')">Show them, most likely wrong first &rarr;</a>'}`:''}
+function rvVotes(c){if(!c.vote_values)return c.model_value?`Online model: <b>${esc(c.model_value)}</b>`:'';
+ const v=c.vote_values.split('|').map(s=>s.trim()),lab=(c.label||'').trim();
+ return 'Online model reads: '+v.map(x=>`<b${x!==lab?' class="warn"':''}>${x===''?'<i>nothing</i>':esc(x)}</b>`).join(' &middot; ')+(c.votes_agree===false?' <span class="warn">(they disagree)</span>':'')}
+function rvReader(c){if(c.reader_text==null)return '';const same=c.reader_text===(c.label||'');
+ return `This Studio's reader: <b${same?'':' class="warn"'}>${c.reader_text===''?'<i>nothing</i>':esc(c.reader_text)}</b> <span class="tag">${Math.round(100*(c.reader_confidence||0))}% sure</span>`}
+function rvEvidence(c){if(c.source!=='scan')return '';
+ const origin=c.origin==='corrected'?'the health worker typed this value':c.origin==='unchanged'?'the health worker left the model\'s value':c.origin==='reviewed'?'typed by a reviewer':'';
+ return `<div class="tag">${[origin?`From the app: ${origin}`:'',rvVotes(c),rvReader(c)].filter(Boolean).join(' &nbsp;|&nbsp; ')}</div>`+
+  (c.status==='pending'||c.status==='flagged'?`<div class="tag ${c.priority<2?'warn':''}">${c.priority===3?'The model\'s reads and this reader agree with the label':esc(c.priority_reason.charAt(0).toUpperCase()+c.priority_reason.slice(1))}</div>`:'')}
+function rvRender(){const el=$('rvlist');$('rvcount').textContent=`${RV.cells.length} cell${RV.cells.length===1?'':'s'}`;rvScanNote();
  if(!RV.cells.length){el.innerHTML='<div class="tag">Nothing here for this filter.</div>';return}
  el.innerHTML=RV.cells.map((c,i)=>`<div style="display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)">
   <img alt="the labeled cell" style="height:56px;max-width:160px;object-fit:contain;border:1px solid var(--line);background:#fff" src="/api/card/${encodeURIComponent(RV.card)}/crop/${encodeURIComponent(c.field)}/${encodeURIComponent(c.col)}/${encodeURIComponent(c.page)}.png">
-  <div style="flex:1 1 auto;min-width:0"><b>${esc(c.label)||'<i>blank</i>'}</b> <span class="tag">${esc(c.field)} &middot; page ${esc(c.page)} &middot; ${esc(c.col)}</span>${c.reason?`<div class="tag warn">${esc(c.reason)}</div>`:''}</div>
+  <div style="flex:1 1 auto;min-width:0">${c.source==='scan'?`<input id="rvlabel${i}" value="${esc(c.label)}" aria-label="what the cell says" style="width:120px;font-weight:600" onkeydown="if(event.key==='Enter')rvSave(${i})">`:`<b>${esc(c.label)||'<i>blank</i>'}</b>`} <span class="tag">${esc(c.field)} &middot; page ${esc(c.page)} &middot; ${esc(c.col)}</span>${c.reason?`<div class="tag warn">${esc(c.reason)}</div>`:''}${rvEvidence(c)}</div>
   <span class="badge ${c.status==='approved'?'bg-green-lt':c.status==='rejected'?'bg-red-lt':c.status==='flagged'?'bg-orange-lt':'bg-secondary-lt'}">${esc(c.status)}</span>
-  <button class="btn" onclick="rvSet(${i},'approved')">Approve</button><button class="btn" onclick="rvSet(${i},'rejected')">Reject</button><button class="btn" onclick="rvSet(${i},'flagged')">Flag</button>
+  ${c.source==='scan'?`<button class="btn" onclick="rvSave(${i})" title="approve the label in the box: as it is, or as you corrected it">Save and approve</button>`:`<button class="btn" onclick="rvSet(${i},'approved')">Approve</button>`}<button class="btn" onclick="rvSet(${i},'rejected')">Reject</button><button class="btn" onclick="rvSet(${i},'flagged')">Flag</button>
   </div>`).join('')}
 async function rvSet(i,status){const c=RV.cells[i];try{await api(`/api/card/${encodeURIComponent(RV.card)}/review/set`,{method:'POST',body:JSON.stringify({page:c.page,field:c.field,col:c.col,status,reviewer:($('rvreviewer').value||'').trim()})});rvLoad()}catch(e){alert(e.message)}}
+/* a card-scan cell: the box holds the label. Unchanged = approve it; changed = replace the label, then approve (scan_review.relabel). */
+async function rvSave(i){const c=RV.cells[i],v=($('rvlabel'+i).value||'').trim(),who=($('rvreviewer').value||'').trim();
+ if(!v){alert('Type what the cell says, or use Reject if it cannot be read.');return}
+ try{await api(`/api/card/${encodeURIComponent(RV.card)}/review/relabel`,{method:'POST',body:JSON.stringify({page:c.page,field:c.field,col:c.col,label:v,reviewer:who})});rvLoad()}catch(e){alert(e.message)}}
 async function rvMigrate(){if(!RV.card)return;try{const r=await api(`/api/card/${encodeURIComponent(RV.card)}/review/migrate`,{method:'POST',body:'{}'});alert(r.skipped||`Seeded: ${r.approved} approved, ${r.pending} pending`);rvLoad()}catch(e){alert(e.message)}}

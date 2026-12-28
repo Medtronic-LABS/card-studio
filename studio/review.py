@@ -8,8 +8,10 @@ training on a label nobody reviewed.
 
 `cards.labels(card, min_status=...)` filters on this file. A cell this file has no row for is `pending`.
 
-An imported cell (corrections.py) may arrive with a status: `approved` (a person corrected it in the app) enters this file as approved
-with reason "imported: corrected in the app"; `pending` enters as pending, also under `migrate` for the legacy card."""
+An imported cell (corrections.py) may arrive with a status. A card-scan label (import_scans.py) always enters as pending, with the
+reason saying what the app reported ("imported: corrected in the app" or "imported: unchanged in the app"): an SK typing a value is a
+label, not a review, so only `set_status` approves it. A label another tool already reviewed (status `approved`, not from a card scan)
+enters as approved. The same holds under `migrate`, for the legacy card too."""
 import csv, hashlib, statistics, threading
 from pathlib import Path
 
@@ -59,12 +61,19 @@ def _current_labels(card, imported=None):
     return {(r["page"], r["row"], r["col"]): r["label"] for r in rows}
 
 
-IMPORTED_APPROVED = "imported: corrected in the app"
+IMPORTED_APPROVED = "imported: approved before import"
+IMPORTED_ORIGIN = {corrections.CORRECTED: "imported: corrected in the app", corrections.UNCHANGED: "imported: unchanged in the app"}
 
 
 def _import_status(imported):
-    """{(page,row,col): status} of a card's imported cells (cards._imported; corrections.py `status`, "" for a phone correction)."""
-    return {(r["page"], r["row"], r["col"]): r.get("status") or "" for r, _ in imported}
+    """{(page,row,col): (status, origin)} of a card's imported cells (cards._imported; corrections.py `status` and `origin`, "" for a phone
+    correction). A card-scan row is never approved here: one written as approved by an older import counts as a pending correction."""
+    out = {}
+    for r, _ in imported:
+        status, origin = r.get("status") or "", r.get("origin") or ""
+        if r.get("source") == corrections.SCAN_SOURCE and status == corrections.APPROVED: status, origin = corrections.PENDING, origin or corrections.CORRECTED
+        out[(r["page"], r["row"], r["col"])] = (status, origin)
+    return out
 
 
 def _labels_and_import_status(card):
@@ -74,14 +83,16 @@ def _labels_and_import_status(card):
 
 
 def _new_row(key, label, imported):
-    """The review row a cell gets when it first appears: approved when it was imported as approved, else pending."""
-    if imported.get(key) == corrections.APPROVED: return {"status": "approved", "reviewer": "", "reviewed": "", "reason": IMPORTED_APPROVED, "label_hash": label_hash(label)}
-    return {"status": "pending", "reviewer": "", "reviewed": "", "reason": "", "label_hash": label_hash(label)}
+    """The review row a cell gets when it first appears: pending, with the app's disposition as the reason for a card-scan label;
+    approved only when another tool imported it as already reviewed."""
+    status, origin = imported.get(key, ("", ""))
+    if status == corrections.APPROVED: return {"status": "approved", "reviewer": "", "reviewed": "", "reason": IMPORTED_APPROVED, "label_hash": label_hash(label)}
+    return {"status": "pending", "reviewer": "", "reviewed": "", "reason": IMPORTED_ORIGIN.get(origin, ""), "label_hash": label_hash(label)}
 
 
 def sync(card):
-    """Bring review.csv in step with the current labels: a labeled cell missing from review.csv is added as pending (approved when it was
-    imported as approved, see the module text); a reviewed cell
+    """Bring review.csv in step with the current labels: a labeled cell missing from review.csv is added as pending (see the module text
+    for the one imported case that enters approved); a reviewed cell
     whose label changed since (label_hash no longer matches) is reset to pending with reason "label changed since review"; a review
     row for a cell that no longer has a label is dropped. -> {added, reset, dropped}."""
     with _lock:
@@ -124,7 +135,7 @@ def migrate(card):
     if exists(card): return None
     current, imported = _labels_and_import_status(card)
     if card == cards.LEGACY:
-        out = {k: (_new_row(k, v, imported) if imported.get(k) in corrections.LABELED else
+        out = {k: (_new_row(k, v, imported) if imported.get(k, ("", ""))[0] in corrections.LABELED else
                    {"status": "approved", "reviewer": "", "reviewed": "", "reason": "migrated: legacy ground truth", "label_hash": label_hash(v)}) for k, v in current.items()}
         write(card, out); return {"approved": sum(v["status"] == "approved" for v in out.values()), "pending": sum(v["status"] == "pending" for v in out.values())}
     p = cards.CARDS / card / "labels.csv"
@@ -135,9 +146,10 @@ def migrate(card):
     out = {}
     for key, label in current.items():
         h = how.get(key, "")
-        by_app = h not in ("typed", "corrected") and imported.get(key) == corrections.APPROVED
-        status = "approved" if h in ("typed", "corrected") or by_app else "pending"
-        reason = IMPORTED_APPROVED if by_app else f"migrated: how={h or 'unknown'}"
+        imp_status, imp_origin = imported.get(key, ("", ""))
+        by_import = h not in ("typed", "corrected") and imp_status == corrections.APPROVED
+        status = "approved" if h in ("typed", "corrected") or by_import else "pending"
+        reason = IMPORTED_APPROVED if by_import else IMPORTED_ORIGIN.get(imp_origin) or f"migrated: how={h or 'unknown'}"
         out[key] = {"status": status, "reviewer": "", "reviewed": "", "reason": reason, "label_hash": label_hash(label)}
     write(card, out)
     return {"approved": sum(v["status"] == "approved" for v in out.values()), "pending": sum(v["status"] == "pending" for v in out.values())}
@@ -159,13 +171,17 @@ def _length_outliers(card, labeled):
     return out
 
 
-def queue(card, show="needs_attention"):
+def queue(card, show="needs_attention", source=None, order="field"):
     """Cells for the review screen. show: "needs_attention" (pending+flagged, default), "approved", "rejected", or "all".
-    -> [{"page","field","col","label","status","reviewer","reviewed","reason"}, ...], sorted by field then page then col.
+    -> [{"page","field","col","label","status","reviewer","reviewed","reason","source", ...}, ...], sorted by field then page then col.
+    A card-scan cell (source "scan") also carries what scan_review.evidence gathers: origin, the model's value and votes, this Studio's
+    reader's read, `agreed` and a priority. source "scan": only those cells. order "priority": the cells most likely wrong first.
     Calls `sync` first, so a freshly labeled or re-labeled cell is always current. "reason" comes from the review row when the
     cell was flagged with one, else from `suggest_flags` for a cell this call is about to show anyway (an approved/rejected cell
     already has a human decision recorded, so it is never worth the extra work)."""
     if show not in ("needs_attention", "approved", "rejected", "all"): raise ValueError('show must be needs_attention, approved, rejected or all')
+    if source not in (None, "", "scan"): raise ValueError('source must be scan or left out')
+    if order not in ("field", "priority"): raise ValueError('order must be field or priority')
     sync(card)
     labeled = _current_labels(card)
     statuses = read(card)
@@ -179,7 +195,8 @@ def queue(card, show="needs_attention"):
         out.append({"page": page, "field": field, "col": col, "label": label, "status": st["status"], "reviewer": st["reviewer"],
                     "reviewed": st["reviewed"], "reason": st["reason"] or flags.get(key, "")})
     out.sort(key=lambda r: (r["field"], r["page"], r["col"]))
-    return out
+    import scan_review
+    return scan_review.enrich(card, out, only_scan=source == "scan", order=order)
 
 
 def suggest_flags(card):

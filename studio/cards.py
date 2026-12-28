@@ -154,33 +154,108 @@ def holdout_path(card):
 
 
 def holdout(card):
-    """The card's held-out test set, or None: {pages, unit ("writer" or "page"), units, fraction, seed, created, labeled_cells}. Reserved once; no training, tuning or comparison reads these pages."""
+    """The card's held-out test pages, or None: {pages, unit ("writer" or "page"), units, fraction, seed, created, labeled_cells, sets}.
+    Reserved once; no training, tuning or comparison reads these pages. `pages` is every held-out page; `sets` lists the named test sets
+    they belong to (holdout_sets). The other keys describe the first set, as they did when a card had only one."""
     p = holdout_path(card)
     try: return json.loads(p.read_text())
     except (OSError, ValueError): return None
 
 
-def holdout_pages(card):
+HOLDOUT_ROLES = ("gate", "forgetting-slice")      # gate: decides whether a candidate ships. forgetting-slice: indicative only (cells an earlier reader trained on)
+HOLDOUT_SOURCES = (None, "scan")                   # scan: only pages that came from card scans (import_scans.py)
+HOLDOUT_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
+EXTEND_MIN_NEW_WRITERS = 5
+
+
+def holdout_sets(card):
+    """The card's named test sets: [{name, role, source, pages, unit, units, seen_units, fraction, seed, created, extended}]. A file written
+    before sets had names is one set called "main" (role gate)."""
     h = holdout(card)
-    return set(h["pages"]) if h else set()
+    if not h: return []
+    if h.get("sets"): return h["sets"]
+    return [{"name": "main", "role": "gate", "source": None, "pages": h["pages"], "unit": h.get("unit"), "units": h.get("units"), "seen_units": None,
+             "fraction": h.get("fraction"), "seed": h.get("seed"), "created": h.get("created"), "extended": []}]
 
 
-def make_holdout(card, fraction=HOLDOUT_FRACTION, seed=20261103):
+def holdout_pages(card, name=None):
+    """Every held-out page, or the pages of one named set (KeyError when the card has no such set)."""
+    if name is None:
+        h = holdout(card)
+        return set(h["pages"]) if h else set()
+    for s in holdout_sets(card):
+        if s["name"] == name: return set(s["pages"])
+    raise KeyError(f"no test set named {name}")
+
+
+def _write_holdout(card, sets):
+    first = sets[0]; pages = sorted({p for s in sets for p in s["pages"]})
+    rec = {"pages": pages, "unit": first["unit"], "units": first["units"], "fraction": first["fraction"], "seed": first["seed"], "created": first["created"],
+           "labeled_cells": first.get("labeled_cells", 0), "sets": sets}
+    p = holdout_path(card); p.parent.mkdir(parents=True, exist_ok=True); tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(rec, indent=1)); tmp.replace(p)
+    return rec
+
+
+def _scan_pages(card):
+    import corrections
+    return {r["page"] for r, _ in _imported(card) if r.get("source") == corrections.SCAN_SOURCE}
+
+
+def make_holdout(card, fraction=HOLDOUT_FRACTION, seed=20261103, name="main", role="gate", source=None):
     """Reserve a test set: whole writers when every labeled page has a writer code (and there are enough writers), else whole pages, drawn once with a fixed seed. Refused when a set
-    already exists (drawing again after looking would defeat it: delete holdout.json by hand if you really mean to) or when too few pages would be left to train on. -> the record."""
+    of that name already exists (drawing again after looking would defeat it: delete holdout.json by hand if you really mean to) or when too few pages would be left to train on.
+    name: a card may hold several sets, each drawn once from the pages no other set holds. role: "gate" (decides whether a candidate ships)
+    or "forgetting-slice" (indicative only: cells an earlier reader trained on). source "scan": drawn only from card-scan pages; since
+    labels() returns a scan label only once a reviewer approved it, such a set holds reviewer-verified cells only. -> the set's record."""
     import random
-    if holdout(card): raise ValueError("this card already has a test set; drawing a new one after seeing results would make it a tuning set")
+    if not HOLDOUT_NAME.match(name): raise ValueError("a test set's name is lower-case letters, digits, _ or -, starting with a letter (at most 24)")
+    if role not in HOLDOUT_ROLES: raise ValueError(f"role must be one of {', '.join(HOLDOUT_ROLES)}")
+    if source not in HOLDOUT_SOURCES: raise ValueError("source must be scan or left out")
+    sets = holdout_sets(card)
+    if any(s["name"] == name for s in sets): raise ValueError("this card already has a test set" + ("" if name == "main" else f" named {name}") + "; drawing a new one after seeing results would make it a tuning set")
     if not 0.05 <= fraction <= 0.5: raise ValueError("the test set is 5% to 50% of the pages")
     rows, _ = labels(card)
+    if source == "scan":
+        scan = _scan_pages(card); rows = [r for r in rows if r["page"] in scan]
     pages = sorted({r["page"] for r in rows})
     units, unit, n = split_units(card, pages)
     order = sorted(set(units.values())); k = max(1, round(len(order) * fraction))
     if len(order) - k < 5: raise ValueError(f"only {len(order)} {unit}s: a test set would leave fewer than 5 to train and cross-validate on")
     pick = set(random.Random(seed).sample(order, k)); test = sorted(p for p in pages if units[p] in pick)
     if len(pages) - len(test) < HOLDOUT_MIN_TRAIN_PAGES: raise ValueError(f"a test set of {len(test)} pages would leave {len(pages) - len(test)} to train on (need {HOLDOUT_MIN_TRAIN_PAGES})")
-    rec = {"pages": test, "unit": unit, "units": k, "fraction": fraction, "seed": seed, "created": time.strftime("%Y-%m-%d %H:%M"), "labeled_cells": sum(r["page"] in set(test) for r in rows)}
-    p = holdout_path(card); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(json.dumps(rec, indent=1))
+    rec = {"name": name, "role": role, "source": source, "pages": test, "unit": unit, "units": k, "seen_units": order if unit == "writer" else None,
+           "fraction": fraction, "seed": seed, "created": time.strftime("%Y-%m-%d %H:%M"), "labeled_cells": sum(r["page"] in set(test) for r in rows), "extended": []}
+    _write_holdout(card, sets + [rec])
     return rec
+
+
+def extend_holdout(card, name="main", fraction=HOLDOUT_FRACTION, seed=20261103):
+    """Grow a test set with writers that have appeared since it was drawn (or last extended): a share of the NEW writers goes to the test
+    set, the rest stay for training. No page already in a set, and no writer the set has seen before, is ever moved, so a reader trained
+    earlier stays clean of the pages it was scored on. Needs writer codes on every labeled page and at least EXTEND_MIN_NEW_WRITERS new
+    writers. -> {name, added_writers, added_pages, new_writers}."""
+    import random
+    sets = holdout_sets(card)
+    s = next((x for x in sets if x["name"] == name), None)
+    if s is None: raise ValueError(f"this card has no test set named {name}: reserve one first")
+    if s["unit"] != "writer" or s.get("seen_units") is None: raise ValueError("this test set was drawn by page, not by writer: it cannot be extended with new writers")
+    if not 0.05 <= fraction <= 0.5: raise ValueError("the share of new writers that goes to the test set is 5% to 50%")
+    rows, _ = labels(card)                                   # pages no set holds yet
+    if s.get("source") == "scan":
+        scan = _scan_pages(card); rows = [r for r in rows if r["page"] in scan]
+    pages = sorted({r["page"] for r in rows})
+    units, unit, _ = split_units(card, pages)
+    if unit != "writer": raise ValueError("some labeled pages have no writer code: add the codes before extending the test set")
+    new = sorted(set(units.values()) - set(s["seen_units"]))
+    if len(new) < EXTEND_MIN_NEW_WRITERS: raise ValueError(f"only {len(new)} new writer(s) since this test set was drawn (need {EXTEND_MIN_NEW_WRITERS})")
+    k = max(1, round(len(new) * fraction)); pick = set(random.Random(f"{seed}:{len(s['extended'])}").sample(new, k))
+    add = sorted(p for p in pages if units[p] in pick)
+    s["pages"] = sorted(set(s["pages"]) | set(add)); s["units"] = (s["units"] or 0) + k; s["seen_units"] = sorted(set(s["seen_units"]) | set(new))
+    s["labeled_cells"] = s.get("labeled_cells", 0) + sum(r["page"] in set(add) for r in rows)
+    s["extended"] = s["extended"] + [{"when": time.strftime("%Y-%m-%d %H:%M"), "writers": sorted(pick), "pages": len(add)}]
+    _write_holdout(card, sets)
+    return {"name": name, "added_writers": sorted(pick), "added_pages": len(add), "new_writers": len(new)}
 
 
 def holdout_status(card):
@@ -188,7 +263,8 @@ def holdout_status(card):
     h = holdout(card); held = set(h["pages"]) if h else set()
     train = {r["page"] for r in labels(card)[0]}; test = {r["page"] for r in labels(card, holdout=True)[0]}
     return {"exists": bool(h), "created": h and h["created"], "unit": h and h["unit"], "units": h and h["units"], "test_pages": len(test), "test_cells": len(labels(card, holdout=True)[0]),
-            "train_pages": len(train), "train_cells": len(labels(card)[0])}
+            "train_pages": len(train), "train_cells": len(labels(card)[0]),
+            "sets": [{"name": s["name"], "role": s["role"], "source": s.get("source"), "pages": len(s["pages"]), "unit": s["unit"], "created": s["created"], "extended": len(s.get("extended") or [])} for s in holdout_sets(card)]}
 
 
 def masks(card):
@@ -220,23 +296,52 @@ def _imported(card):
             if (r.get("pack") or LEGACY) == pid]
 
 
-def labels(card, holdout=False, min_status=None):
+SCAN_LABELS = ("approved", "all")          # which card-scan labels (corrections.SCAN_SOURCE) labels() returns
+
+
+def imported_crop(card, page, field, col):
+    """The stored crop of a cell that came with an import (phone correction, card-scan bundle: studio/imports/crops), or None. Looked up by
+    the cell's key among the card's imported rows, so no path is built from the arguments."""
+    for r, crop in _imported(card):
+        if (r["page"], r["row"], r["col"]) == (page, field, col) and crop and Path(crop).exists(): return Path(crop)
+    return None
+
+
+def labels(card, holdout=False, min_status=None, scan_labels="approved"):
     """-> (rows, problems). rows: [{page,row,col,label,crop}], sorted, one per cell, later sources win (labels.csv, labels_new.csv, imports).
     `anc` rows keep crop "" (the trainer reads work/crops) unless the crop was imported. Other cards carry the crop path and are checked:
     a row whose field is not in the grid, whose crop is missing or whose label has a character the field cannot emit is left out and counted.
     Pages in the card's held-out test set (holdout.json) are NOT returned, so no training, tuning, learning curve or comparison can see them; holdout=True returns only those.
     min_status: None (default, unchanged) returns every labeled cell regardless of review status; "approved" returns only cells
     `review.py` has approved; "pending" returns approved, pending and flagged cells (excludes only rejected). A cell with no row in
-    review.csv counts as pending. See `review.sync`/`review.migrate` for how that file gets populated."""
+    review.csv counts as pending. See `review.sync`/`review.migrate` for how that file gets populated.
+    scan_labels: a label that came from a card scan (import_scans.py: the value an SK left or typed in the app, which nobody has checked
+    against the card) is returned only once a reviewer approved it ("approved", the default), so training, cross-validation scores, the
+    ship gate and every comparison leave unreviewed scan labels out. "all" returns them too (trainer.py then keeps them out of the scores)."""
+    if scan_labels not in SCAN_LABELS: raise ValueError(f"scan_labels must be one of {', '.join(SCAN_LABELS)}")
     rows, bad = _labels(card)
     held = holdout_pages(card)
     rows = [r for r in rows if r["page"] in held] if holdout else [r for r in rows if r["page"] not in held]
+    status = None
+    if scan_labels != "all":
+        unreviewed = unreviewed_scan_cells(card)
+        if unreviewed: rows = [r for r in rows if (r["page"], r["row"], r["col"]) not in unreviewed]
     if min_status is not None:
         import review
         status = review.read(card)
         allowed = review.MIN_STATUS_ALLOWS[min_status]
         rows = [r for r in rows if status.get((r["page"], r["row"], r["col"]), {"status": "pending"})["status"] in allowed]
     return rows, bad
+
+
+def unreviewed_scan_cells(card, imported=None):
+    """{(page,row,col)} of the card's labeled card-scan cells that no reviewer has approved (review.csv; a cell with no row there is not approved)."""
+    import corrections, review
+    imported = _imported(card) if imported is None else imported
+    scan = {(r["page"], r["row"], r["col"]) for r, _ in imported if r.get("source") == corrections.SCAN_SOURCE and (r.get("label") or "").strip()}
+    if not scan: return set()
+    status = review.read(card)
+    return {k for k in scan if status.get(k, {}).get("status") != "approved"}
 
 
 def _labels(card, imported=None):

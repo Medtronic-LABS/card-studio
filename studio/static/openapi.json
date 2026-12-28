@@ -716,6 +716,46 @@
     }
    }
   },
+  "/api/card/{card}/review/relabel": {
+   "post": {
+    "tags": [
+     "card"
+    ],
+    "summary": "POST /api/card/{card}/review/relabel",
+    "parameters": [
+     {
+      "name": "card",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused or invalid: {\"error\": message}"
+     }
+    },
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/card/{card}/review/set": {
    "post": {
     "tags": [
@@ -1845,6 +1885,9 @@
           "queued_first": {
            "type": "integer"
           },
+          "kept_reviewed": {
+           "type": "integer"
+          },
           "skipped": {
            "type": "object",
            "properties": {
@@ -1993,6 +2036,59 @@
      "labelstudio"
     ],
     "summary": "GET /api/labelstudio",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused or invalid: {\"error\": message}"
+     }
+    }
+   }
+  },
+  "/api/loop/run": {
+   "post": {
+    "tags": [
+     "loop"
+    ],
+    "summary": "POST /api/loop/run",
+    "parameters": [],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused or invalid: {\"error\": message}"
+     }
+    },
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/loop/status": {
+   "get": {
+    "tags": [
+     "loop"
+    ],
+    "summary": "GET /api/loop/status",
     "parameters": [],
     "responses": {
      "200": {

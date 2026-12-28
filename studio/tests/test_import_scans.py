@@ -70,7 +70,8 @@ class Import(Base):
             self.assertEqual((r["col"], r["pack"], r["pack_version"], r["source"], r["created"]), ("c2", CARD, "1", "scan-bundle", "2026-01-02"))
             crop = cv2.imread(str(corrections.IMPORTS / r["crop"]), cv2.IMREAD_GRAYSCALE); self.assertIsNotNone(crop); self.assertGreater(crop.size, 400)
         self.assertEqual({k: (r["label"], r["status"]) for k, r in rows.items()},
-                         {"weight_kg": ("52", "pending"), "bp": ("120/70", "approved"), "eye_exam": ("", "queued"), "visit_date": ("", "unlabelled"), "note": ("", "unlabelled")})
+                         {"weight_kg": ("52", "pending"), "bp": ("120/70", "pending"), "eye_exam": ("", "queued"), "visit_date": ("", "unlabelled"), "note": ("", "unlabelled")})
+        self.assertEqual({k: r["origin"] for k, r in rows.items()}, {"weight_kg": "unchanged", "bp": "corrected", "eye_exam": "", "visit_date": "", "note": ""})
         self.assertEqual(len({r["page"] for r in rows.values()}), 1)
         self.assertEqual(cards.writers(CARD), {rows["bp"]["page"]: "W07"})
 
@@ -89,16 +90,68 @@ class Import(Base):
         self.assertEqual({c["status"] for c in q[2:]}, {"unlabelled"})
         self.assertNotIn("weight_kg", [c["field"] for c in q if c["status"] == "queued"])
 
-    def test_only_corrected_cells_pass_the_audit_gate_training_sees_both(self):
+    def two_labels(self):
         I.import_bundle(bundle([scan(fields=[f("weight_kg", "unchanged", "52"), f("bp", "corrected", "120/70")])], {"photos/scan-0001.jpg": self.photo()}))
-        review.sync(CARD)
-        self.assertEqual({r["row"] for r in cards.labels(CARD)[0]}, {"weight_kg", "bp"})
-        self.assertEqual({r["row"] for r in cards.labels(CARD, min_status="approved")[0]}, {"bp"})
-        self.assertEqual(review.read(CARD)[(self.rows()["bp"]["page"], "bp", "c2")]["reason"], review.IMPORTED_APPROVED)
+        return self.rows()["bp"]["page"]
 
-    def test_migrate_honours_the_imported_status(self):
-        I.import_bundle(bundle([scan(fields=[f("weight_kg", "unchanged", "52"), f("bp", "corrected", "120/70")])], {"photos/scan-0001.jpg": self.photo()}))
-        self.assertEqual(review.migrate(CARD), {"approved": 1, "pending": 1})
+    def test_no_scan_label_trains_or_scores_until_a_reviewer_approves_it(self):
+        page = self.two_labels(); review.sync(CARD)
+        self.assertEqual(cards.labels(CARD)[0], [])                                                  # the default: neither the unchanged nor the corrected value
+        self.assertEqual(cards.labels(CARD, min_status="approved")[0], [])
+        self.assertEqual({r["row"] for r in cards.labels(CARD, scan_labels="all")[0]}, {"weight_kg", "bp"})
+        self.assertEqual(cards.unreviewed_scan_cells(CARD), {(page, "weight_kg", "c2"), (page, "bp", "c2")})
+        review.set_status(CARD, page, "bp", "c2", "approved", reviewer="r1")
+        self.assertEqual({r["row"] for r in cards.labels(CARD)[0]}, {"bp"})
+        self.assertEqual({r["row"] for r in cards.labels(CARD, min_status="approved")[0]}, {"bp"})
+        self.assertEqual(cards.unreviewed_scan_cells(CARD), {(page, "weight_kg", "c2")})
+
+    def test_the_trainer_merges_only_approved_scan_labels_and_lists_the_rest_as_unscored(self):
+        import trainer
+        page = self.two_labels(); review.sync(CARD); out = Path(self.tmp.name) / "merged.csv"
+        self.assertEqual(trainer.merge_labels(out, CARD, {}), []); self.assertEqual(trainer.merge_labels.unscored, set())
+        rows = trainer.merge_labels(out, CARD, {}, "all")
+        self.assertEqual({r["row"] for r in rows}, {"weight_kg", "bp"})
+        self.assertEqual(trainer.merge_labels.unscored, {(page, "weight_kg", "c2"), (page, "bp", "c2")})
+        review.set_status(CARD, page, "bp", "c2", "approved", reviewer="r1")
+        self.assertEqual({r["row"] for r in trainer.merge_labels(out, CARD, {})}, {"bp"})
+        trainer.merge_labels(out, CARD, {}, "all"); self.assertEqual(trainer.merge_labels.unscored, {(page, "weight_kg", "c2")})
+
+    def test_scan_labels_are_left_out_before_the_card_has_a_review_file(self):
+        self.two_labels()
+        self.assertFalse(review.exists(CARD)); self.assertEqual(cards.labels(CARD)[0], [])
+
+    def test_an_unknown_scan_labels_value_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "scan_labels"): cards.labels(CARD, scan_labels="agreed")
+
+    def test_review_rows_say_what_the_app_reported_and_none_is_approved(self):
+        page = self.two_labels(); review.sync(CARD); rv = review.read(CARD)
+        self.assertEqual({k[1]: (v["status"], v["reason"]) for k, v in rv.items()},
+                         {"weight_kg": ("pending", "imported: unchanged in the app"), "bp": ("pending", "imported: corrected in the app")})
+
+    def test_migrate_leaves_both_imported_labels_pending(self):
+        self.two_labels()
+        self.assertEqual(review.migrate(CARD), {"approved": 0, "pending": 2})
+
+    def test_a_scan_row_an_older_import_wrote_as_approved_counts_as_a_pending_correction(self):
+        page = self.two_labels()
+        csvp, _ = corrections._paths(); text = csvp.read_text().splitlines()
+        head = text[0].split(","); si, oi = head.index("status"), head.index("origin")
+        out = [text[0]]
+        for line in text[1:]:
+            c = line.split(",")
+            if c[1] == "bp": c[si], c[oi] = "approved", ""
+            out.append(",".join(c))
+        csvp.write_text("\n".join(out) + "\n")
+        review.sync(CARD)
+        self.assertEqual(review.read(CARD)[(page, "bp", "c2")]["status"], "pending")
+        self.assertEqual(review.read(CARD)[(page, "bp", "c2")]["reason"], "imported: corrected in the app")
+        self.assertEqual(cards.labels(CARD)[0], [])
+
+    def test_a_corrected_value_the_card_cannot_hold_is_still_a_pending_label_and_an_empty_one_is_queued(self):
+        I.import_bundle(bundle([scan(fields=[f("bp", "corrected", ""), f("weight_kg", "unchanged", "")])], {"photos/scan-0001.jpg": self.photo()}))
+        rows = self.rows()
+        self.assertEqual((rows["bp"]["status"], rows["bp"]["origin"]), ("queued", ""))
+        self.assertEqual((rows["weight_kg"]["status"], rows["weight_kg"]["origin"]), ("blank", ""))
 
     def test_unmatched_scans_are_skipped_and_counted(self):
         rep = I.import_bundle(bundle([scan(), scan("scan-0002", matched=False, fields=[f("weight_kg", "unchanged", "60")])],
