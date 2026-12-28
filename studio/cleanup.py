@@ -107,9 +107,14 @@ def _rnd(v):
     return int(math.floor(v + 0.5))
 
 
-def remove_lines(gray):
+LINE_SPAN = 0.6          # the app's (anc_reader.dart _removeLines): a stroke longer than this share of the cell is erased as a ruled line
+
+
+def remove_lines(gray, span=LINE_SPAN):
+    """Erase printed ruled lines from a cell crop, as the app does. span: the share of the cell's width (height) a horizontal (vertical)
+    stroke must reach to count as a line; the app uses LINE_SPAN, and a taller written stroke (a date's separator bar, a 1) is erased too."""
     _, ink = cv2.threshold(gray, 200, 255, cv2.THRESH_BINARY_INV)
-    kh, kv = max(9, _rnd(gray.shape[1] * 0.6)), max(9, _rnd(gray.shape[0] * 0.6))
+    kh, kv = max(9, _rnd(gray.shape[1] * span)), max(9, _rnd(gray.shape[0] * span))
     h = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (kh, 1)))
     v = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, kv)))
     lines = cv2.dilate(cv2.bitwise_or(h, v), cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7)))

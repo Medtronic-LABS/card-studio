@@ -59,8 +59,8 @@ def app_input(im):
     import sys
     studio = str(Path(__file__).resolve().parent.parent / "studio")
     if studio not in sys.path: sys.path.insert(0, studio)
-    import cleanup
-    im = cleanup.remove_lines(im)
+    import cleanup, os
+    im = cleanup.remove_lines(im, float(os.environ.get("CARDSTUDIO_LINE_SPAN", cleanup.LINE_SPAN)))          # a different span is an experiment: the app uses LINE_SPAN
     h, w = im.shape
     return cv2.resize(im, (min(IMG_W, max(1, int(np.floor(w * IMG_H / h + 0.5)))), IMG_H), interpolation=cv2.INTER_AREA)
 

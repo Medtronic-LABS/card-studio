@@ -9,6 +9,8 @@ same folds and settings for every condition). Conditions:
     applines    base's weights, but fine-tuned and read on what the app feeds the reader (ruled lines erased: CARDSTUDIO_TRAIN_INPUT=app)
                 instead of stored crops with the lines left in. base is read on stored crops, so this understates the gain the app
                 would see (the app reads a crops-trained reader on lines-erased input today).
+    applines90  as applines, but only strokes spanning 90% of the cell are erased (CARDSTUDIO_LINE_SPAN=0.9), so a date's separator bar
+                and digits near a line keep their ink. Using it on the phone needs the same change in anc_reader.dart.
 Each condition is compared with `base` cell by cell (promote.decide_cells: one-sided exact McNemar on number, date and BP cells, at least 10
 cells that differ, no field significantly worse). The plan's rule: a change is kept only when it passes.
 
@@ -32,6 +34,7 @@ CONDITIONS = {
     "lookalike": {"lookalike_rate": LOOKALIKE_RATE},
     "layouts": {"mix": {("number", "single"): 4, ("date", "single"): 2, ("bp", "single"): 1.5, ("date", "stacked"): 4.5, ("bp", "diagonal"): 4.5}},
     "applines": {"same_weights_as": "base", "env": {"CARDSTUDIO_TRAIN_INPUT": "app"}},
+    "applines90": {"same_weights_as": "base", "env": {"CARDSTUDIO_TRAIN_INPUT": "app", "CARDSTUDIO_LINE_SPAN": "0.9"}},
 }
 HP = {"patience": 40}          # every condition the same; shorter than the shipped 80 so the experiment fits in hours, not days
 
