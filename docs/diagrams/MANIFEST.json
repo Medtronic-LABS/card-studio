@@ -1,0 +1,72 @@
+{
+ "rendered": "2026-12-29",
+ "renderer": "mermaid",
+ "diagrams": [
+  {
+   "file": "docs/diagrams/system.png",
+   "source": "docs/diagrams/system.md",
+   "title": "System architecture",
+   "sha256": "ef4095fb8ec6162a5517a98ea2325df9d1330ebae46a90c629931033468be4ce"
+  },
+  {
+   "file": "docs/diagrams/phone-scan.png",
+   "source": "docs/diagrams/phone-scan.md",
+   "title": "Reading a card on the phone",
+   "sha256": "757ba4600f2c082c35e94bebcead9b27c25b24ac7fc5f0ff09a598a7d177631b"
+  },
+  {
+   "file": "docs/diagrams/reader.png",
+   "source": "docs/diagrams/reader.md",
+   "title": "The reader model",
+   "sha256": "aaa9b993544ae423a1b8ce07ae5c3d47497f74fd105d0d2cc31126fdf7716490"
+  },
+  {
+   "file": "docs/diagrams/training.png",
+   "source": "docs/diagrams/training.md",
+   "title": "Training pipeline",
+   "sha256": "ae1bf5b75b960c2fa683ce0b76e50b17fd64b9e29bf7396ccaef662251199461"
+  },
+  {
+   "file": "docs/diagrams/retrain-loop.png",
+   "source": "docs/diagrams/retrain-loop.md",
+   "title": "Retraining loop",
+   "sha256": "1e0947d6ddbbf7eefe7d42c5689e1e1f7310c519d9e9cc5b21a3d8274e274097"
+  },
+  {
+   "file": "docs/diagrams/label-trust.png",
+   "source": "docs/diagrams/label-trust.md",
+   "title": "Label trust",
+   "sha256": "73db9d1964f3fb38b93907a48525836865a0ffe60fe4c4dbb7de79c073a9c1a9"
+  },
+  {
+   "file": "docs/diagrams/pack.png",
+   "source": "docs/diagrams/pack.md",
+   "title": "Card pack contents and import checks",
+   "sha256": "b118ed052883c9961fd3c5c5692cb52f2d0d4c740966f9d258a556f786e0c41b"
+  },
+  {
+   "file": "docs/diagrams/timeline.png",
+   "source": "docs/diagrams/timeline.md",
+   "title": "Project timeline",
+   "sha256": "3ee2cbd35a1e85ebd7e94cfc738054406bf291217918df86c3fbe2839add60c1"
+  },
+  {
+   "file": "docs/diagrams/promotion.png",
+   "source": "docs/diagrams/promotion.md",
+   "title": "Promotion gate",
+   "sha256": "a61992f7a47e0d0e38e7aef5d86301d01017d0ff857cde96719dcdb37fa87357"
+  },
+  {
+   "file": "docs/diagrams/shared-reader.png",
+   "source": "docs/diagrams/shared-reader.md",
+   "title": "Planned shared reader",
+   "sha256": "6df87d35c5043cf3defb766f8acffb50b5cb067ce563e8d2977fb72221a24438"
+  },
+  {
+   "file": "docs/diagrams/repos.png",
+   "source": "docs/diagrams/repos.md",
+   "title": "Where the code lives",
+   "sha256": "ef8064f76f09cdbf354ebbc308a479f2255b7e7c510b97556f6adf189db85740"
+  }
+ ]
+}
