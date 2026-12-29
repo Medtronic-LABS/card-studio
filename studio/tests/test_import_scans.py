@@ -121,7 +121,19 @@ class Import(Base):
         self.assertFalse(review.exists(CARD)); self.assertEqual(cards.labels(CARD)[0], [])
 
     def test_an_unknown_scan_labels_value_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "scan_labels"): cards.labels(CARD, scan_labels="agreed")
+        with self.assertRaisesRegex(ValueError, "scan_labels"): cards.labels(CARD, scan_labels="unchecked")
+
+    def test_agreed_scan_labels_train_unscored_and_disagreeing_ones_stay_out(self):
+        import scan_review, trainer
+        from unittest import mock
+        page = self.two_labels(); review.sync(CARD); out = Path(self.tmp.name) / "merged.csv"
+        with mock.patch.object(scan_review, "agreed_cells", lambda card: {(page, "weight_kg", "c2")}):
+            self.assertEqual({r["row"] for r in cards.labels(CARD, scan_labels="agreed")[0]}, {"weight_kg"})
+            rows = trainer.merge_labels(out, CARD, {}, "agreed")
+            self.assertEqual(({r["row"] for r in rows}, trainer.merge_labels.unscored), ({"weight_kg"}, {(page, "weight_kg", "c2")}))
+            review.set_status(CARD, page, "bp", "c2", "approved", reviewer="r1")
+            self.assertEqual({r["row"] for r in cards.labels(CARD, scan_labels="agreed")[0]}, {"weight_kg", "bp"})     # approved always counts
+            trainer.merge_labels(out, CARD, {}, "agreed"); self.assertEqual(trainer.merge_labels.unscored, {(page, "weight_kg", "c2")})
 
     def test_review_rows_say_what_the_app_reported_and_none_is_approved(self):
         page = self.two_labels(); review.sync(CARD); rv = review.read(CARD)

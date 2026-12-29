@@ -2,9 +2,10 @@
 Drawn cards only (test_import_scans.Base): no patient data. Run: python -m unittest discover -s tests"""
 import sys, unittest
 from pathlib import Path
+from unittest import mock
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "tests"))
-import cards, corrections, import_scans as I, labeling, review, scan_review as SR
+import cards, corrections, import_scans as I, labeling, referee, review, scan_review as SR
 from test_import_scans import Base, bundle, scan, CARD
 
 
@@ -23,11 +24,28 @@ class Evidence(unittest.TestCase):
         got = e({"votes_agree": "1", "model_value": "52", "vote_values": "52 | 52 | 52"}, read("52"))
         self.assertEqual((got["priority_reason"], got["agreed"], got["votes_agree"], got["origin"]), ("agreed", True, True, "unchanged"))
 
+    def test_the_referee_breaks_ties_and_its_disagreement_comes_before_no_second_opinion(self):
+        row = {"origin": "unchanged"}; read = lambda t: {"text": t, "confidence": 0.9, "reader": "r v1"}
+        ref = lambda agrees: {"text": "52", "confidence": 0.9, "glyphs": 2, "agrees": agrees}
+        e = lambda sig, rd, rf: SR.evidence("52", row, sig, rd, rf)
+        self.assertEqual(e({"votes_agree": "1"}, None, ref(True))["priority_reason"], "agreed")                  # votes and referee, no reader
+        self.assertEqual(e({"votes_agree": "1"}, read("52"), ref(False))["priority_reason"], "referee reads it differently")
+        self.assertFalse(e({"votes_agree": "1"}, read("52"), ref(False))["agreed"])
+        self.assertEqual(e({"votes_agree": "1"}, None, ref(None))["priority_reason"], "no second opinion")        # an unsure referee is no opinion
+        self.assertEqual(e({"votes_agree": "1"}, read("57"), ref(True))["priority_reason"], "reader reads it differently")
+        self.assertFalse(e({"votes_agree": "1"}, read("57"), ref(True))["agreed"])                                # one reader against is not agreement
+        self.assertEqual(e(None, None, ref(True))["priority_reason"], "no second opinion")                         # the referee alone is not agreement
+        got = e({"votes_agree": "1"}, None, ref(True)); self.assertEqual((got["referee_text"], got["referee_agrees"]), ("52", True))
+
     def test_votes_agree_is_read_from_a_number_a_boolean_or_text(self):
         self.assertEqual([SR._agree(v) for v in (1, 0, True, False, "1", "0", "true", None, "", "maybe")], ["1", "0", "1", "0", "1", "0", "1", "", "", ""])
 
 
 class Queue(Base):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(referee, "available", lambda: False); p.start(); self.addCleanup(p.stop)          # never the referee weights of this machine
+
     def imp(self):
         fields = [fv("weight_kg", "unchanged", "52", "52", "52 | 52 | 52", 1), fv("bp", "unchanged", "120/70", "120/70", "120/70 | 120/90 | 120/70", 0)]
         I.import_bundle(bundle([scan(fields=fields)], {"photos/scan-0001.jpg": self.photo()}))
@@ -50,6 +68,26 @@ class Queue(Base):
         self.assertEqual({c["source"] for c in review.queue(CARD)}, {"scan"})                    # the plain queue lists them too
         with self.assertRaisesRegex(ValueError, "order"): review.queue(CARD, order="random")
         with self.assertRaisesRegex(ValueError, "source"): review.queue(CARD, source="phone")
+
+    def test_the_referee_reads_number_cells_once_and_its_verdict_reaches_the_queue(self):
+        page = self.imp(); seen = []
+        def fake_read(gray): seen.append(gray.shape); return {"text": "57", "confidence": 0.95, "glyphs": 2}
+        with mock.patch.object(referee, "available", lambda: True), mock.patch.object(referee, "read", fake_read), \
+             mock.patch.object(referee, "weights_path", lambda: Path(__file__)):
+            cells = {c["field"]: c for c in review.queue(CARD, source="scan", order="priority")}
+            self.assertEqual((cells["weight_kg"]["referee_text"], cells["weight_kg"]["referee_agrees"], cells["weight_kg"]["priority_reason"]),
+                             ("57", False, "referee reads it differently"))
+            self.assertIsNone(cells["bp"]["referee_agrees"])                                           # 5 digits in the label, 2 read: unsure
+            n = len(seen); review.queue(CARD, source="scan"); self.assertEqual(len(seen), n)          # cached per weights file
+            self.assertIn((page, "weight_kg", "c2"), SR._load(SR._ref_path()))
+        SR.drop_pages({page}); self.assertEqual(SR._load(SR._ref_path()), {})
+
+    def test_agreed_cells_need_agreeing_votes_and_a_second_reader(self):
+        page = self.imp()
+        self.assertEqual(SR.agreed_cells(CARD), set())                                                 # votes agree on weight, but nothing else read it
+        SR._store(SR._ref_path(), SR.REF_COLS, [{"page": page, "row": "weight_kg", "col": "c2", "text": "52", "confidence": 0.9, "glyphs": 2, "weights": "w"},
+                                                {"page": page, "row": "bp", "col": "c2", "text": "12070", "confidence": 0.9, "glyphs": 5, "weights": "w"}])
+        self.assertEqual(SR.agreed_cells(CARD), {(page, "weight_kg", "c2")})                          # bp: the votes disagree
 
     def test_a_reviewer_corrects_a_label_and_it_is_approved_and_trains(self):
         page = self.imp()

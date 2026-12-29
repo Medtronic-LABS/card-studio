@@ -42,14 +42,14 @@ def register_masks():
     C._masks.clear()
 
 
-def build(n_images, seed=7, log=print):
+def build(n_images, seed=7, log=print, mix=None, lookalike_rate=0.0, cards_for_bg=BG_CARDS):
     """n_images labeled 48x192 training images (uint8), their label index lists and mask names, from synthgen over the cards' empty cells."""
     register_masks(); rng = random.Random(seed); pool = G.load_pool(); bgs = []
-    for c in BG_CARDS:
+    for c in cards_for_bg:
         b = G.backgrounds(c); log(f"  backgrounds from {c}: {len(b)} clean cells"); bgs += b
     X = np.empty((n_images, C.IMG_H, C.IMG_W), np.uint8); Y, M = [], []; i = 0; t0 = time.time()
     while i < n_images:
-        s = G.sample(rng, pool, bgs)
+        s = G.sample(rng, pool, bgs, mix, lookalike_rate)
         for img, lab, suffix in G.pieces(s):
             if i >= n_images: break
             h, w = img.shape; im = cv2.resize(img, (min(C.IMG_W, max(1, int(w * C.IMG_H / h))), C.IMG_H), interpolation=cv2.INTER_AREA)
@@ -59,9 +59,10 @@ def build(n_images, seed=7, log=print):
     return X, Y, M
 
 
-def pretrain(path, n_images, epochs, log=print, arch=None):
-    """arch: an architecture spec (htr.normalize) to pretrain instead of the shipped CRNN."""
-    torch.set_num_threads(10); torch.manual_seed(0); X, Y, M = build(n_images, log=log)
+def pretrain(path, n_images, epochs, log=print, arch=None, mix=None, lookalike_rate=0.0):
+    """arch: an architecture spec (htr.normalize) to pretrain instead of the shipped CRNN. mix, lookalike_rate: see synthgen.sample (the
+    defaults draw what the generator always drew)."""
+    torch.set_num_threads(10); torch.manual_seed(0); X, Y, M = build(n_images, log=log, mix=mix, lookalike_rate=lookalike_rate)
     if arch is None: model = K.make("base")
     else:
         import htr; model = htr.build(arch, len(C.CLASSES))

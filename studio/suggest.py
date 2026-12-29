@@ -29,10 +29,14 @@ def source_pack(card):
     return max(others, key=lambda p: (p.stat().st_mtime, p.name)), False
 
 
-def _input(path, h, w):
+def _input(path, h, w, app=False):
+    """A stored crop as reader input. app: as the app feeds it (printed lines erased, width rounded: cleanup.remove_lines, anc_reader.dart)."""
     im = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
     if im is None: return None
-    nw = min(w, max(1, int(im.shape[1] * h / im.shape[0]))); canvas = np.full((h, w), 255, np.uint8)
+    if app:
+        import cleanup
+        im = cleanup.remove_lines(im)
+    nw = min(w, max(1, int(np.floor(im.shape[1] * h / im.shape[0] + 0.5)) if app else int(im.shape[1] * h / im.shape[0]))); canvas = np.full((h, w), 255, np.uint8)
     canvas[:, :nw] = cv2.resize(im, (nw, h), interpolation=cv2.INTER_AREA)
     return (canvas.astype(np.float32) / 255.0 - 0.5) / 0.5
 
@@ -65,12 +69,12 @@ def status(card):
             "stale": pack is not None and (not f.exists() or stored != name or newer_cells)}
 
 
-def read_cells(pk, card, items):
-    """Read stored crops with a loaded pack's reader, as the trainer reads them. items: [((page, field, visit), crop path)].
-    -> [{page, row, col, text, confidence, source}]; a crop that cannot be opened is left out."""
+def read_cells(pk, card, items, app=False):
+    """Read stored crops with a loaded pack's reader, as the trainer reads them (app: as the app does, lines erased; see _input).
+    items: [((page, field, visit), crop path)]. -> [{page, row, col, text, confidence, source}]; a crop that cannot be opened is left out."""
     r = pk.man["reader"]["input"]; h, w = r["height"], r["width"]; masks = cards.masks(card); rows = []
     for i in range(0, len(items), BATCH):
-        chunk = [(k, _input(p, h, w)) for k, p in items[i:i + BATCH]]
+        chunk = [(k, _input(p, h, w, app)) for k, p in items[i:i + BATCH]]
         chunk = [(k, x) for k, x in chunk if x is not None and k[1] in masks]
         if not chunk: continue
         lg = pk.session.run([pk.out_name], {pk.in_name: np.stack([x for _, x in chunk])[:, None]})[0]        # [T, B, classes]

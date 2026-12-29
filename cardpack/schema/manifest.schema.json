@@ -209,6 +209,12 @@
               }
             }
           }
+        },
+        "line_span": {
+          "type": "number",
+          "minimum": 0.3,
+          "maximum": 1.0,
+          "description": "Share of a cell's width (height) a horizontal (vertical) stroke must span to be erased as a printed ruled line. Absent: 0.6."
         }
       }
     },

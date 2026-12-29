@@ -76,7 +76,9 @@ class Environment(unittest.TestCase):
 @unittest.skipUnless(HAVE_ONNX and READERS, "needs the onnx package and a trained reader in studio/runs")
 class Graph(unittest.TestCase):
     def test_the_reader_graph_is_read(self):
-        s = T.read_onnx(READERS[-1])
+        small = [s for s in (T.read_onnx(r) for r in READERS) if s["hidden"] == 128]          # the shipped CRNN; a run of a bigger network reads with other sizes
+        if not small: self.skipTest("no run of the shipped CRNN in studio/runs")
+        s = small[-1]
         self.assertEqual((s["h"], s["w"], s["hidden"], s["classes"], [c["pool"] for c in s["convs"]], s["W"].shape, s["fcw"].shape),
                          (48, 192, 128, 129, [[2, 2], [2, 2], [2, 1], [6, 1]], (2, 512, 128), (256, 129)))
 

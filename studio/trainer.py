@@ -19,12 +19,13 @@ SEED = 20261103
 def merge_labels(out, card=cards.LEGACY, dropped=None, scan_labels="approved", only_pages=None):
     """All labels for the card (cards.labels: later sources win, imports from phones / Label Studio included) written to `out`.
     A row with a `crop` path is read from there; anc rows without one use work/crops. `dropped` receives the counts of rows left out.
-    scan_labels: "approved" leaves out card-scan labels no reviewer approved; "all" trains on them too, and merge_labels.unscored then
-    holds their cells so the caller keeps them out of every score. only_pages: keep only the labels on these pages (the retraining
+    scan_labels: "approved" leaves out card-scan labels no reviewer approved; "agreed" trains on the unreviewed ones the evidence agrees
+    on (cards.labels); "all" trains on every one. With either, merge_labels.unscored holds the unreviewed cells trained on so the caller
+    keeps them out of every score. only_pages: keep only the labels on these pages (the retraining
     loop's baseline: the labels as they were at an earlier dataset snapshot)."""
     rows, problems = cards.labels(card, scan_labels=scan_labels)
     if only_pages is not None: rows = [r for r in rows if r["page"] in only_pages]
-    merge_labels.unscored = cards.unreviewed_scan_cells(card) if scan_labels == "all" else set()
+    merge_labels.unscored = (cards.unreviewed_scan_cells(card) & {(r["page"], r["row"], r["col"]) for r in rows}) if scan_labels != "approved" else set()
     if dropped is not None: dropped.update(problems)
     train_rows, merge_labels.layouts = subcells.expand(card, rows, dropped)       # a two-line cell is trained as its two pieces
     with open(out, "w", newline="") as fh:
@@ -175,7 +176,7 @@ def main():
     ap.add_argument("--cv-only", action="store_true", help="stop after cross-validation: write cv_predictions.json and a short results.json, train no final reader and write no pack (what seed experiments use)")
     ap.add_argument("--settings", default=None, help="JSON file: {\"preset\": ..., \"hp\": {every training value}, \"arch\": a preset name or an architecture spec (htr.normalize)}; see settings.py")
     ap.add_argument("--card", default=cards.LEGACY); ap.add_argument("--pretrained", default="auto", help="starting weights: auto (studio/pretrained/DEFAULT, else legacy), legacy, or a name from pretrained.py list"); ap.add_argument("--max-epochs", type=int, default=300, help="cap per CV fold (lower only for a quick trial)")
-    ap.add_argument("--scan-labels", default="approved", choices=cards.SCAN_LABELS, help="card-scan labels (import_scans.py) to train on: approved = only those a reviewer approved (default); all = unreviewed ones too, trained on but never scored (they go to cv_predictions_unscored.json)")
+    ap.add_argument("--scan-labels", default="approved", choices=cards.SCAN_LABELS, help="card-scan labels (import_scans.py) to train on: approved = only those a reviewer approved (default); agreed = also unreviewed ones the evidence agrees on (votes agree and the reader or digit referee reads the same); all = every unreviewed one. Unreviewed labels are trained on but never scored (they go to cv_predictions_unscored.json)")
     ap.add_argument("--only-pages", default=None, help="JSON file with a list of page ids: train and cross-validate on the labels of these pages only (retrain_loop.py's baseline run)")
     ap.add_argument("--resume", action="store_true", help="continue a stopped or failed run from RUN_DIR/checkpoints (RUN_DIR/trainer_args.json holds everything else; no other option may be given)")
     ap.add_argument("--val-frac", type=float, default=None, help="with --test-frac: one fixed train/validation/test split by writer instead of 5-fold cross-validation (the fraction of writers used for early stopping)")
@@ -270,7 +271,7 @@ def main():
         assert len(preds) == n_expect and len({(p["page"], p["row"], p["col"]) for p in preds}) == n_expect
         parts_preds = preds; preds = subcells.compose(preds, layouts, whole) if layouts else preds       # two-line cells are scored as whole cells
         assert len(preds) == (sum(1 for r in rows if r["page"] in test_set) if fixed else len(rows)) or layouts, "every labeled cell must have exactly one cross-validation read"
-        if unscored:      # unreviewed card-scan labels were trained on (--scan-labels all): their reads are kept apart and count in no score
+        if unscored:      # unreviewed card-scan labels were trained on (--scan-labels agreed or all): their reads are kept apart and count in no score
             json.dump([p for p in preds if (p["page"], p["row"], p["col"]) in unscored], open(run / "cv_predictions_unscored.json", "w"))
             preds = [p for p in preds if (p["page"], p["row"], p["col"]) not in unscored]
             if not preds: raise ValueError("every labeled cell is an unreviewed card-scan label: nothing to score (approve some in the review queue first)")
@@ -328,7 +329,10 @@ def main():
             else: st, why = "ship", f"held-out {m['k']}/{m['n']}, lower bound {lo_pct:.0f}% meets the {a.target:.0f}% target"
             if f["key"] in dec: why += f" · read with {'the field grammar' if dec[f['key']]['decode'] == 'grammar' else 'greedy decoding'}: held-out {dec[f['key']]['grammar_k']} right with the grammar, {dec[f['key']]['greedy_k']} greedy"
             f["status"], f["status_reason"] = st, why; gate[f["key"]] = (st, why)
+        import flagpolicy
+        flag = flagpolicy.apply_to_pack(a.card, fld["fields"])          # adopted per-field flag thresholds, only with CARDSTUDIO_FLAG_POLICY=1
         man["version"] = man["version"] + 1; man["created"] = time.strftime("%Y-%m-%d")
+        if flag: man["flag_policy"] = flag
         # photo normalization: gray-level reference from the scans the reader was just trained on. contrast_match was the best
         # option on held-out pages for the phone-photo conditions tested (see CARDPACK.md); without enough scans keep today's flatten.
         scans = [p for p in (cards.aligned_dir(a.card) / f"{pg}.png" for pg in sorted(pages)) if p.exists()]
@@ -337,6 +341,11 @@ def main():
             man["preprocess"]["normalize"] = {"default": "contrast_match", "reference": {"mean": mean, "std": std, "source": f"gray mean/std over {len(scans)} aligned scans the reader was trained on"}}
         else:
             man["preprocess"]["normalize"] = {"default": "flatten"}
+        if os.environ.get("CARDSTUDIO_TRAIN_INPUT") == "app":          # trained on what the app feeds the reader: the pack says at which line span
+            import cleanup
+            span = float(os.environ.get("CARDSTUDIO_LINE_SPAN", cleanup.LINE_SPAN))
+            if span != cleanup.LINE_SPAN: man["preprocess"]["line_span"] = span
+            else: man["preprocess"].pop("line_span", None)
         man["metrics"] = {"heldout": {"method": (f"fixed split by {unit}: {a.test_frac:.0%} of {unit}s held out as the test part; every test cell predicted by a model that never saw its {unit} (the shipped reader is then trained on all pages)" if fixed else "pooled 5-fold CV by page of the same recipe; every labeled cell predicted once by a model that never saw its page"),
                                       "split_unit": f"writer ({n_units} writers)" if unit == "writer" else "page (writer unknown)", "split_file_sha256": hashlib.sha256(split_bytes).hexdigest(),
                                       "reader_trained_on": f"all {len(pages)} labeled pages for {epochs} epochs (the shipped weights have no held-out number of their own)",

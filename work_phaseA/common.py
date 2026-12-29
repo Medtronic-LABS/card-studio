@@ -53,10 +53,28 @@ def read_labels(path):
     return rows
 
 
+def app_input(im):
+    """What the app feeds its reader for a cell crop (anc_reader.dart _removeLines and _prepare): printed ruled lines erased, then fit to
+    IMG_H high with the width rounded (the app rounds; load_image truncates). The ink gate is not applied: a labelled cell has ink."""
+    import sys
+    studio = str(Path(__file__).resolve().parent.parent / "studio")
+    if studio not in sys.path: sys.path.insert(0, studio)
+    import cleanup, os
+    im = cleanup.remove_lines(im, float(os.environ.get("CARDSTUDIO_LINE_SPAN", cleanup.LINE_SPAN)))          # a different span is an experiment: the app uses LINE_SPAN
+    h, w = im.shape
+    return cv2.resize(im, (min(IMG_W, max(1, int(np.floor(w * IMG_H / h + 0.5)))), IMG_H), interpolation=cv2.INTER_AREA)
+
+
 def load_image(path):  # identical to notebook load_image
+    """A stored crop as reader input. CARDSTUDIO_TRAIN_INPUT=app: what the app feeds its reader instead (app_input); default "crops",
+    the stored crop as it is, which is what every reader so far was trained on."""
+    import os
     im = cv2.imread(str(path), 0)
     h, w = im.shape
-    im = cv2.resize(im, (min(IMG_W, max(1, int(w * IMG_H / h))), IMG_H), interpolation=cv2.INTER_AREA)
+    if os.environ.get("CARDSTUDIO_TRAIN_INPUT", "crops") == "app":
+        im = app_input(im)
+    else:
+        im = cv2.resize(im, (min(IMG_W, max(1, int(w * IMG_H / h))), IMG_H), interpolation=cv2.INTER_AREA)
     canvas = np.full((IMG_H, IMG_W), 255, np.uint8)
     canvas[:, : im.shape[1]] = im
     return canvas

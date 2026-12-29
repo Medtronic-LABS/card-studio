@@ -9,6 +9,7 @@ studio/templates/
 studio/cards/
 studio/curves/
 studio/pretrained/
+studio/referee/
 studio/capacity/
 studio/datasets/
 studio/seedexp/
