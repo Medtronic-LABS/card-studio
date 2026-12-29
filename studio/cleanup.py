@@ -35,6 +35,7 @@ class Pack:
             r = self.man["reader"]; self.in_name, self.out_name = (r["input"]["name"], r["output"]["name"]) if model is None else (self.session.get_inputs()[0].name, self.session.get_outputs()[0].name)
         self.label = label
         pp = self.man["preprocess"]; self.flatten_k = pp["flatten_kernel"]; self.remove_lines = pp["remove_lines"]; self.ink = pp["ink_gate"]
+        self.line_span = float(pp.get("line_span", LINE_SPAN))          # absent: the app's 0.6
         nz = pp.get("normalize") or {"default": "flatten"}; self.default = nz["default"]
         ref = nz.get("reference"); self.reference = (ref["mean"], ref["std"]) if ref else None
         self.margin = self.man["grid"]["cell_margin"]; self.scale = self.man["template"]["grid_scale"]
@@ -217,7 +218,7 @@ def run_method(pack, warped, covered, method):
     page, used = N.normalize_page(method, warped, covered, pack.flatten_k, pack.reference)
     reads, ink = {}, 0
     for ri, c, field, crop in cut_cells(page, pack, method):
-        clean = remove_lines(crop) if pack.remove_lines else crop
+        clean = remove_lines(crop, getattr(pack, "line_span", LINE_SPAN)) if pack.remove_lines else crop
         px = prepare(clean, pack)
         if px is None:
             reads[(ri, c)] = ("", 0.0, False); continue
@@ -271,7 +272,7 @@ def analyze(photo, out_dir, pack=None, packs=None, methods=N.METHODS, preview_wi
         for ri, c, field, crop in cut_cells(pages[primary], pack, primary):
             text, conf, flagged = all_reads[primary][(ri, c)]; visit = (ri if g.get("axis") == "columns" else c) + 1
             if not text and conf == 0.0: continue                                        # no ink: nothing to show
-            px = prepare(remove_lines(crop) if pack.remove_lines else crop, pack); thumb = ""
+            px = prepare(remove_lines(crop, getattr(pack, "line_span", LINE_SPAN)) if pack.remove_lines else crop, pack); thumb = ""
             if px is not None: thumb = "data:image/png;base64," + base64.b64encode(cv2.imencode(".png", px)[1].tobytes()).decode()
             cells.append({"field": field, "visit": visit, "text": text, "confidence": round(conf, 3), "flagged": bool(flagged), "kind": pack.spec[field].get("kind"), "decode": pack.spec[field].get("decode", "greedy"),
                           "confidence_kind": pack.spec[field].get("grammar_confidence", "margin") if pack.spec[field].get("decode") == "grammar" else "greedy", "image": thumb})

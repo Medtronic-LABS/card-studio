@@ -69,6 +69,10 @@ The confidence of a grammar read depends on the field's `grammar_confidence`. Ab
 
 One more kind exists in the Python reference only: `daymonth`, the top line of a date written on two lines (day, `/` or `.`, month, only days that month has). Studio's Clean-up lab uses it for the top piece of a `stacked` date field whose pack says `decode: grammar`; the year piece is read greedily and the two lines together must name a real calendar day (`grammar.date_ok`). It has no vectors and no Dart port yet, so a phone reads such a field greedily as before.
 
+## Ruled-line span (`preprocess.line_span`, optional)
+
+With `remove_lines`, the app erases a cell's printed ruled lines before reading it: a horizontal (vertical) stroke longer than `line_span` of the cell's width (height) is erased. Absent: `0.6`, the value every app build so far uses. `0.9` erases only lines that span nearly the whole cell, so a date's tall separator bar and digits close to a line keep their ink; on the ANC card's held-out cells a reader trained this way read BP 27.7% right against 19.1% at 0.6 (card-studio `a4exp.py`). A pack trained on lines erased at one span should be read at the same span: an app that does not know the field reads at 0.6.
+
 ## Photo normalization (`preprocess.normalize`, optional)
 
 The reader takes raw gray levels, so a washed-out, shadowed or colour-cast phone photo can throw it off. A pack may say how the app should clean a photo up before cutting cells:

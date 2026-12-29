@@ -341,6 +341,11 @@ def main():
             man["preprocess"]["normalize"] = {"default": "contrast_match", "reference": {"mean": mean, "std": std, "source": f"gray mean/std over {len(scans)} aligned scans the reader was trained on"}}
         else:
             man["preprocess"]["normalize"] = {"default": "flatten"}
+        if os.environ.get("CARDSTUDIO_TRAIN_INPUT") == "app":          # trained on what the app feeds the reader: the pack says at which line span
+            import cleanup
+            span = float(os.environ.get("CARDSTUDIO_LINE_SPAN", cleanup.LINE_SPAN))
+            if span != cleanup.LINE_SPAN: man["preprocess"]["line_span"] = span
+            else: man["preprocess"].pop("line_span", None)
         man["metrics"] = {"heldout": {"method": (f"fixed split by {unit}: {a.test_frac:.0%} of {unit}s held out as the test part; every test cell predicted by a model that never saw its {unit} (the shipped reader is then trained on all pages)" if fixed else "pooled 5-fold CV by page of the same recipe; every labeled cell predicted once by a model that never saw its page"),
                                       "split_unit": f"writer ({n_units} writers)" if unit == "writer" else "page (writer unknown)", "split_file_sha256": hashlib.sha256(split_bytes).hexdigest(),
                                       "reader_trained_on": f"all {len(pages)} labeled pages for {epochs} epochs (the shipped weights have no held-out number of their own)",
