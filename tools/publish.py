@@ -14,7 +14,7 @@ REPO = "Medtronic-LABS/card-studio"
 DESC = "Local-first platform for reading handwritten health cards: Card Studio, a portable card-pack format, and held-out evaluation. Code and docs only; no patient data."
 INCLUDE = ["model_meta.json", "studio/*.py", "studio/tests/*.py", "studio/static/index.html", "studio/static/vendor/tabler.min.css", "studio/static/vendor/TABLER-LICENSE.txt",
            "cardpack/CARDPACK.md", "cardpack/*.py", "cardpack/schema/*.json", "cardpack/reference/*.py", "cardpack/reference/*.dart", "cardpack/reference/grammar_vectors.json", "work_phaseA/*.py", "tools/*.py", "tools/README.template.md",
-           "docs/screenshots/*.png", "docs/screenshots/MANIFEST.json", "docs/status.json"]
+           "docs/screenshots/*.png", "docs/screenshots/MANIFEST.json", "docs/diagrams/*.png", "docs/diagrams/*.md", "docs/diagrams/MANIFEST.json", "docs/status.json"]
 GITIGNORE = """# Patient data and anything derived from it: never commit. This protects your own data if you run Studio here.
 work/
 data/
@@ -53,6 +53,7 @@ cardpack/out/
 *.log
 *.png
 !docs/screenshots/*.png
+!docs/diagrams/*.png
 __pycache__/
 .DS_Store
 """

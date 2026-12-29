@@ -51,6 +51,22 @@ class Check(unittest.TestCase):
         shot.write_bytes(PNG); self.put("docs/screenshots/MANIFEST.json", json.dumps({"screenshots": [{"file": "docs/screenshots/home.png", "sha256": hashlib.sha256(PNG).hexdigest(), "images_on_page": 2}]}))
         self.assertTrue(any("had images on it" in o for o in self.found()))
 
+    def test_registered_diagram_allowed_only_with_hash_and_source(self):
+        man = lambda entries: self.put("docs/diagrams/MANIFEST.json", json.dumps({"diagrams": entries}))
+        entry = {"file": "docs/diagrams/system.png", "source": "docs/diagrams/system.md", "sha256": hashlib.sha256(PNG).hexdigest()}
+        img = self.put("docs/diagrams/system.png", PNG)
+        self.assertTrue(any("not a registered diagram" in o for o in self.found()))        # no manifest yet
+        man([entry]); self.assertTrue(any("source is missing" in o for o in self.found()))
+        self.put("docs/diagrams/system.md", "# System\n\n```mermaid\nflowchart LR\n  a --> b\n```\n")
+        self.assertEqual(self.found(), [])
+        img.write_bytes(PNG + b"tampered"); self.assertTrue(any("hash in the diagram manifest" in o for o in self.found()))
+        img.write_bytes(PNG); man([dict(entry, source="studio/x.md")]); self.put("studio/x.md", "x")
+        self.assertTrue(any("source is missing" in o for o in self.found()))                # source must sit in docs/diagrams
+        man([entry]); self.put("docs/diagrams/sub/crop.png", PNG)
+        self.assertTrue(any(o.startswith("docs/diagrams/sub/crop.png") for o in self.found()))   # subfolders are not allowed
+        self.put("docs/diagrams/sub/crop.png", PNG).unlink(); self.put("docs/stray.png", PNG)
+        self.assertEqual(len(self.found()), 1)                                               # a diagram manifest does not admit other PNGs
+
     def test_json_must_be_allowlisted(self):
         self.put("results.json", "{}"); self.put("predictions.json", "[]"); self.put("model_meta.json", json.dumps({"classes": [], "blank_idx": 0, "img_h": 1, "img_w": 1, "fields": {}}))
         out = self.found(); self.assertEqual(len(out), 2, out)

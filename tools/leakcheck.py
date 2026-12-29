@@ -4,14 +4,15 @@
 
 It is deliberately an ALLOWLIST: a file type or name not listed is a finding. The data in this project is real patient handwriting, so
 images, labels, trained weights, packs, notebooks (their saved outputs contain card images), PDFs and run folders are never allowed.
-The only PNGs allowed are UI screenshots listed in docs/screenshots/MANIFEST.json with a matching hash and zero <img> elements on the page.
+The only PNGs allowed are UI screenshots listed in docs/screenshots/MANIFEST.json with a matching hash and zero <img> elements on the page,
+and rendered diagrams listed in docs/diagrams/MANIFEST.json with a matching hash and their Markdown (Mermaid) source next to them.
 """
 import fnmatch, hashlib, json, re, sys
 from pathlib import Path
 
 TEXT_EXT = {".py", ".md", ".html", ".css", ".js", ".txt", ".yml", ".yaml", ".toml", ".cfg", ".dart"}
 NAMES_OK = {".gitignore", "LICENSE", "NOTICE", "requirements.txt"}
-JSON_OK = ["cardpack/schema/*.json", "cardpack/reference/grammar_vectors.json", "model_meta.json", "docs/screenshots/MANIFEST.json", "docs/status.json", "studio/static/openapi.json"]
+JSON_OK = ["cardpack/schema/*.json", "cardpack/reference/grammar_vectors.json", "model_meta.json", "docs/screenshots/MANIFEST.json", "docs/diagrams/MANIFEST.json", "docs/status.json", "studio/static/openapi.json"]
 DENY_EXT = {".onnx", ".tflite", ".pt", ".pth", ".ckpt", ".cardpack", ".csv", ".tsv", ".pdf", ".ipynb", ".npy", ".npz", ".h5", ".hdf5", ".zip", ".gz", ".tar", ".jpg", ".jpeg",
             ".gif", ".bmp", ".tif", ".tiff", ".heic", ".webp", ".db", ".sqlite", ".pkl", ".pickle", ".log", ".docx", ".xlsx", ".mp4", ".mov",
             ".jsonl"}     # corrections.jsonl / scans.jsonl: labels from a phone or a card-scan bundle
@@ -39,6 +40,11 @@ def check(root):
     if man.exists():
         try: shots = {e["file"]: e for e in json.loads(man.read_text())["screenshots"]}
         except (ValueError, KeyError, TypeError): out.append("docs/screenshots/MANIFEST.json: unreadable")
+    diagrams = {}
+    dman = root / "docs" / "diagrams" / "MANIFEST.json"
+    if dman.exists():
+        try: diagrams = {e["file"]: e for e in json.loads(dman.read_text())["diagrams"]}
+        except (ValueError, KeyError, TypeError): out.append("docs/diagrams/MANIFEST.json: unreadable")
     for p in sorted(root.rglob("*")):
         if not p.is_file() or ".git" in p.relative_to(root).parts[:1] or "__pycache__" in p.parts: continue
         rel = p.relative_to(root).as_posix(); ext = p.suffix.lower(); parts = set(p.relative_to(root).parts[:-1])
@@ -47,6 +53,12 @@ def check(root):
         if bad_dir: out.append(f"{rel}: inside a data directory ({', '.join(sorted(bad_dir))})"); continue
         if ext in DENY_EXT: out.append(f"{rel}: file type {ext} is never allowed (images, models, packs, labels, notebooks, PDFs)"); continue
         if rel not in SKIP_CONTENT and p.stat().st_size > MAX_BYTES: out.append(f"{rel}: {p.stat().st_size} bytes is over the {MAX_BYTES} limit"); continue
+        if ext == ".png" and rel.startswith("docs/diagrams/"):
+            e = diagrams.get(rel); src = root / str((e or {}).get("source", ""))
+            if e is None or p.parent != root / "docs" / "diagrams": out.append(f"{rel}: a PNG that is not a registered diagram")
+            elif hashlib.sha256(p.read_bytes()).hexdigest() != e.get("sha256"): out.append(f"{rel}: does not match the hash in the diagram manifest")
+            elif not (e.get("source", "").startswith("docs/diagrams/") and e.get("source", "").endswith(".md") and src.is_file()): out.append(f"{rel}: its Markdown source is missing")
+            continue
         if ext == ".png":
             e = shots.get(rel)
             if not rel.startswith("docs/screenshots/") or e is None: out.append(f"{rel}: a PNG that is not a registered UI screenshot")

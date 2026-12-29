@@ -47,6 +47,7 @@ cardpack/out/
 *.log
 *.png
 !docs/screenshots/*.png
+!docs/diagrams/*.png
 __pycache__/
 .DS_Store
 
