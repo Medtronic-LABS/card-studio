@@ -22,8 +22,10 @@ page, `app_contract.py` and `appscore.py` change with it, in that order.
    `decode: grammar`. When no value fits, it falls back to greedy decoding. [`read`, `numberGrammar`]
 8. **Reports a confidence.** The posterior only when the pack says both `decode: grammar` and `grammar_confidence: posterior`.
    Otherwise `min(1, exp(margin))`, which is 1 for nearly every read. Greedy reads report the lowest character probability.
-9. **Fills the form** with every value that parses: a number, `sys/dia`, `D/M/YY`, or a tick (`y` is yes; `x` and `-` are both no).
-   [`local_anc_visit_extraction_repository.dart`]
+9. **Fills the form** with every value that parses: a number, `sys/dia`, or a tick (`y` is yes; `x` and `-` are both no). The visit
+   date is parsed (`D/M/YY`) and named in the check message, but the visit form has no field for it, so it is not written anywhere.
+   A field the worker has already typed in is not overwritten. [`local_anc_visit_extraction_repository.dart`,
+   `forms/unified_form_notifier.dart` `_ancScanFieldMap`]
 10. **Tells the worker to check** a field when it is `bp` or `visit_date`, when the value is not one the field can hold, or when
     confidence is under 0.4. One message lists the fields. [same file: `alwaysCheck`, `lowConfidence`]
 
@@ -35,7 +37,7 @@ page, `app_contract.py` and `appscore.py` change with it, in that order.
 | Choose grammar or greedy decoding for a date or BP field | `decode` |
 | Choose which confidence a grammar read reports | `grammar_confidence: posterior` |
 | Set what values a field can hold | `range`, `bp`, `valid_values` |
-| Set the ink gate and the match thresholds | `preprocess.ink_gate`, `match` |
+| Set the ink gate, the cell padding and the match settings (working size, ratio, RANSAC tolerance, minimum inliers) | `preprocess.ink_gate`, `grid.cell_margin`, `match` |
 
 | A pack cannot | Why |
 |---|---|
@@ -89,6 +91,8 @@ about one grey level in 255, and a reader that is unsure of a cell changes its a
 differing cell by up to two grey levels sixteen times: when Studio's own read moves, the difference is reported as fragile, not as a
 mismatch. Fragile cells are a measure of the reader, not of the scorer; a reader with many of them is not stable enough to trust on
 those fields.
+
+`docs/diagrams/scan-steps.png` is a drawing of section 1, from finding the card to turning characters into a value.
 
 ## 6. What the app would have to change
 

@@ -67,6 +67,13 @@
    "source": "docs/diagrams/repos.md",
    "title": "Where the code lives",
    "sha256": "ef8064f76f09cdbf354ebbc308a479f2255b7e7c510b97556f6adf189db85740"
+  },
+  {
+   "file": "docs/diagrams/scan-steps.png",
+   "source": "docs/diagrams/scan-steps.md",
+   "title": "How the phone scans a card (steps 1 to 6)",
+   "sha256": "264e1d9c1f2372e14f9b5e3a9cbdc277bd53e12df74513011714486acd5235c1",
+   "renderer": "headless Chrome (drawn HTML and SVG)"
   }
  ]
 }
