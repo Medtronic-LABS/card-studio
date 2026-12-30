@@ -52,4 +52,4 @@ Until gold labels exist, a released pack reads tick boxes only, and only those w
 
 | Pack (id, version, file hash) | Fields it reads | Signed by | Date |
 |---|---|---|---|
-| | | | |
+| `anc` v24, sha256 `b42a7e4cd7c9b4627b8b318e3afd11f1024663cb3682fba6847649a49db3ae0d` | Tick fields only: USG, TT vaccine, urine bilirubin, iron tablet, calcium tablet. Manual: visit date, gestational month, weight, temperature, pulse, BP, glucose, haemoglobin, edema, urine albumin | Aditya N Bhatt (owner) | 2026-12-30 |
