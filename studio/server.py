@@ -652,6 +652,15 @@ class H(BaseHTTPRequestHandler):
             try: return self._send(200, {"cells": review.queue(m[1], q.get("show", ["needs_attention"])[0], q.get("source", [None])[0], q.get("order", ["field"])[0]), "scan_cells": len(cards.unreviewed_scan_cells(m[1]))})
             except KeyError as e: return self._err(404, str(e).strip("'\""))
             except ValueError as e: return self._err(400, str(e))
+        m = re.fullmatch(r"/api/card/([\w-]{1,40})/gold(/next)?", p)
+        if m:          # the gold set (gold.py): where the blind reading stands, or the next cell for one reader (its place and kind, nothing else)
+            import gold
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                if m[2]: return self._send(200, gold.next_cells(m[1], q.get("reader", [""])[0], int(q.get("limit", ["1"])[0]), q.get("disputed", ["0"])[0] == "1"))
+                return self._send(200, {**gold.status(m[1]), "report": gold.report(m[1])})
+            except KeyError as e: return self._err(404, str(e).strip("'\""))
+            except ValueError as e: return self._err(400, str(e))
         m = re.fullmatch(r"/api/card/([\w-]{1,40})/crop/(\w{1,40})/(c\d{1,2})/([\w-]{1,40})\.png", p)
         if m:
             try: return self._send(200, labeling.crop_path(m[1], m[2], m[3], m[4]).read_bytes(), "image/png")
@@ -841,6 +850,13 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, review.set_status(m[1], str(r.get("page", "")), str(r.get("field", "")), str(r.get("col", "")),
                                                               str(r.get("status", "")), str(r.get("reviewer", "")), str(r.get("reason", ""))))
                 except KeyError as e: return self._err(404, str(e).strip("'\""))
+                except ValueError as e: return self._err(400, str(e))
+            m = re.fullmatch(r"/api/card/([\w-]{1,40})/gold/read", self.path)
+            if m:          # one reader's blind answer for one gold cell (gold.py)
+                import gold
+                r = json.loads(body or b"{}")
+                try: return self._send(200, gold.save_read(m[1], str(r.get("reader", "")), str(r.get("page", "")), str(r.get("field", "")), str(r.get("col", "")), str(r.get("text", "")), str(r.get("note", ""))))
+                except (KeyError, StopIteration) as e: return self._err(404, "no such cell")
                 except ValueError as e: return self._err(400, str(e))
             m = re.fullmatch(r"/api/pack/([\w.-]+)/tflite", self.path)
             if m:

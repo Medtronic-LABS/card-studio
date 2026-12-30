@@ -42,8 +42,11 @@ def register_masks():
     C._masks.clear()
 
 
-def build(n_images, seed=7, log=print, mix=None, lookalike_rate=0.0, cards_for_bg=BG_CARDS):
-    """n_images labeled 48x192 training images (uint8), their label index lists and mask names, from synthgen over the cards' empty cells."""
+def build(n_images, seed=7, log=print, mix=None, lookalike_rate=0.0, cards_for_bg=BG_CARDS, app_input=False):
+    """n_images labeled 48x192 training images (uint8), their label index lists and mask names, from synthgen over the cards' empty cells.
+    app_input: fit each cell the way the phone app does before its reader sees it (common.app_input: printed ruled lines erased, width
+    rounded as the app rounds it). The synthetic cells are drawn on real empty cells, which carry those lines; without this the
+    pretrained reader learns on cells the phone never shows it."""
     register_masks(); rng = random.Random(seed); pool = G.load_pool(); bgs = []
     for c in cards_for_bg:
         b = G.backgrounds(c); log(f"  backgrounds from {c}: {len(b)} clean cells"); bgs += b
@@ -52,17 +55,18 @@ def build(n_images, seed=7, log=print, mix=None, lookalike_rate=0.0, cards_for_b
         s = G.sample(rng, pool, bgs, mix, lookalike_rate)
         for img, lab, suffix in G.pieces(s):
             if i >= n_images: break
-            h, w = img.shape; im = cv2.resize(img, (min(C.IMG_W, max(1, int(w * C.IMG_H / h))), C.IMG_H), interpolation=cv2.INTER_AREA)
+            h, w = img.shape
+            im = C.app_input(img) if app_input else cv2.resize(img, (min(C.IMG_W, max(1, int(w * C.IMG_H / h))), C.IMG_H), interpolation=cv2.INTER_AREA)
             c = np.full((C.IMG_H, C.IMG_W), 255, np.uint8); c[:, : im.shape[1]] = im; X[i] = c; Y.append(C.encode_label(lab))
             M.append(f"syn_{s['kind']}{suffix}"); i += 1
         if i % 5000 < 2 and i: log(f"  drew {i} of {n_images} images, {time.time() - t0:.0f}s")
     return X, Y, M
 
 
-def pretrain(path, n_images, epochs, log=print, arch=None, mix=None, lookalike_rate=0.0):
+def pretrain(path, n_images, epochs, log=print, arch=None, mix=None, lookalike_rate=0.0, app_input=False):
     """arch: an architecture spec (htr.normalize) to pretrain instead of the shipped CRNN. mix, lookalike_rate: see synthgen.sample (the
     defaults draw what the generator always drew)."""
-    torch.set_num_threads(10); torch.manual_seed(0); X, Y, M = build(n_images, log=log, mix=mix, lookalike_rate=lookalike_rate)
+    torch.set_num_threads(10); torch.manual_seed(0); X, Y, M = build(n_images, log=log, mix=mix, lookalike_rate=lookalike_rate, app_input=app_input)
     if arch is None: model = K.make("base")
     else:
         import htr; model = htr.build(arch, len(C.CLASSES))

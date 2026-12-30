@@ -106,8 +106,35 @@ def _cluster_ci(pairs, clusters, boot, seed):
     return diff, vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))]
 
 
+SIGNFLIPS = 20000
+
+
+def page_signflip(pairs, clusters=None, flips=SIGNFLIPS, seed=0):
+    """One-sided test that the candidate is better, with the page (or the writer, when `clusters` maps pages to writers) as the unit.
+    A card's cells are not independent: one page's handwriting makes many of its cells easy or hard together, so counting cells as if each
+    were a separate trial overstates the evidence. Here each page contributes one number, its candidate-right count minus its baseline-
+    right count. If the two readers were equally good, each page's number would be as likely negative as positive, so the pages' signs are
+    flipped at random and the share of flips whose total is at least the observed total is the p-value. -> p in (0, 1]."""
+    import random
+    by = {}
+    for key, c, b in pairs: by[(clusters or {}).get(key[0], key[0])] = by.get((clusters or {}).get(key[0], key[0]), 0) + int(c) - int(b)
+    d = [v for v in by.values() if v]; obs = sum(d)
+    if not d: return 1.0
+    if len(d) <= 14:          # few pages differ: every sign pattern, exactly
+        n = 1 << len(d); hits = sum(sum(v if (m >> i) & 1 else -v for i, v in enumerate(d)) >= obs for m in range(n))
+        return hits / n
+    rng = random.Random(seed); hits = sum(sum(v if rng.random() < 0.5 else -v for v in d) >= obs for _ in range(flips))
+    return (hits + 1) / (flips + 1)
+
+
+def gate_version():
+    """Which rule decides: 1 (default) the cell-level exact test, 2 (CARDSTUDIO_GATE=2) the page-level test."""
+    import os
+    return 2 if os.environ.get("CARDSTUDIO_GATE") == "2" else 1
+
+
 def decide_cells(candidate, baseline, kinds, clusters=None, slices=None, boot=2000, seed=0,
-                 min_discordant=MIN_DISCORDANT, alpha=ALPHA, margin=WATCH_MARGIN):
+                 min_discordant=MIN_DISCORDANT, alpha=ALPHA, margin=WATCH_MARGIN, gate=None):
     """Should the candidate reader replace the baseline? Both are lists of cross-validation reads {page, row, col, label, pred}; only cells
     both runs read, with the same label, are compared. kinds: {field: kind}. clusters: {page: writer} (a page is its own cluster when
     missing). slices: {name: set of pages} to check for a regression on their own (a test set, a forgetting slice).
@@ -116,26 +143,34 @@ def decide_cells(candidate, baseline, kinds, clusters=None, slices=None, boot=20
     same one-sided test at `alpha`. A field or slice that is down by more than `margin` without that being significant does not block (at a
     few dozen cells per field one lost cell would): it is listed under `watch`, for the person who approves.
     -> {promoted, promoted_by, reasons, accuracy_ok, no_regression, watch, paired_cells, hard: {cells, gain, loss, p, diff, ci}, fields: [...], slices: [...]}.
-    Each field / slice: {name, cells, gain, loss, diff, ci (bootstrap over whole clusters), p_worse, worse, watch}."""
+    Each field / slice: {name, cells, gain, loss, diff, ci (bootstrap over whole clusters), p_worse, worse, watch}.
+    gate 2 (CARDSTUDIO_GATE=2, or gate=2) decides both questions with the page-level test instead (page_signflip): cells on one page are
+    read well or badly together, and the cell-level test counts them as separate evidence. Both p-values are always in the record
+    (`p` and `p_page`, `p_worse` and `p_page_worse`); `gate` says which one decided."""
+    gate = gate_version() if gate is None else gate
     clusters = clusters or {}; base = {_key(r): r for r in baseline}
     pairs = [(_key(r), r["pred"] == r["label"], base[_key(r)]["pred"] == base[_key(r)]["label"]) for r in candidate
              if _key(r) in base and base[_key(r)]["label"] == r["label"]]
     reasons = []
     hard = [p for p in pairs if kinds.get(p[0][1]) in HARD_KINDS]
     gain = sum(c and not b for _, c, b in hard); loss = sum(b and not c for _, c, b in hard); pval = mcnemar_greater(gain, loss)
+    ppage = page_signflip(hard, clusters, seed=seed); used = ppage if gate == 2 else pval
     diff, lo, hi = _cluster_ci(hard, clusters, boot, seed)
-    accuracy_ok = gain + loss >= min_discordant and pval < alpha
+    accuracy_ok = gain + loss >= min_discordant and used < alpha
     if gain + loss < min_discordant:
         reasons.append(f"too little evidence: the two runs read only {gain + loss} number, date or BP cell(s) differently (need {min_discordant})")
     elif not accuracy_ok:
-        reasons.append(f"improvement not significant: {gain} cell(s) only the candidate reads right against {loss} only the baseline does (one-sided p = {pval:.3f}, need < {alpha})")
+        reasons.append(f"improvement not significant: {gain} cell(s) only the candidate reads right against {loss} only the baseline does (one-sided p = {used:.3f}"
+                       f"{' by page' if gate == 2 else ''}, need < {alpha})")
 
     def part(name, sub):
         d, l, h = _cluster_ci(sub, clusters, boot, seed)
         g = sum(c and not b for _, c, b in sub); ls = sum(b and not c for _, c, b in sub)
-        pw = mcnemar_greater(ls, g) if ls > g else 1.0; worse = pw < alpha
+        pw = mcnemar_greater(ls, g) if ls > g else 1.0
+        ppw = page_signflip([(k, b, c) for k, c, b in sub], clusters, seed=seed) if ls > g else 1.0          # the same test with the readers swapped
+        worse = (ppw if gate == 2 else pw) < alpha
         return {"name": name, "cells": len(sub), "gain": g, "loss": ls, "diff": round(d, 4), "ci": [round(l, 4), round(h, 4)], "p_worse": round(pw, 5),
-                "worse": worse, "watch": not worse and ls > g and d < -margin}
+                "p_page_worse": round(ppw, 5), "worse": worse, "watch": not worse and ls > g and d < -margin}
 
     fields = [part(f, [p for p in pairs if p[0][1] == f]) for f in sorted({p[0][1] for p in pairs})]
     sl = [part(n, [p for p in pairs if p[0][0] in pages]) for n, pages in sorted((slices or {}).items())]
@@ -144,8 +179,29 @@ def decide_cells(candidate, baseline, kinds, clusters=None, slices=None, boot=20
     watch = [x["name"] for x in fields if x["watch"]] + [f"slice {x['name']}" for x in sl if x["watch"]]
     promoted = accuracy_ok and not worse
     return {"promoted": promoted, "promoted_by": "auto" if promoted else None, "reasons": reasons, "accuracy_ok": accuracy_ok, "no_regression": not worse, "watch": watch,
-            "paired_cells": len(pairs), "hard": {"cells": len(hard), "gain": gain, "loss": loss, "p": round(pval, 5), "diff": round(diff, 4), "ci": [round(lo, 4), round(hi, 4)]},
+            "gate": gate, "paired_cells": len(pairs),
+            "hard": {"cells": len(hard), "gain": gain, "loss": loss, "p": round(pval, 5), "p_page": round(ppage, 5), "diff": round(diff, 4), "ci": [round(lo, 4), round(hi, 4)]},
             "fields": fields, "slices": sl}
+
+
+def decide_app(candidate, baseline, kinds, clusters=None, form=None):
+    """Two readers as the phone runs them: appscore.py rows of the same cells (each carries exact, wrong_fill, silent_wrong). The page-level
+    gate on number, date and BP cells, the same test on number cells alone, and the rule that the candidate must not put more wrong
+    values into the form unannounced than the baseline does. form: the field keys the visit form takes (None: all).
+    -> decide_cells' record plus numbers: {cells, gain, loss, p_page} and silent: {cells, candidate, baseline, ok}; `promoted` needs all three."""
+    rec = decide_cells(candidate, baseline, kinds, clusters=clusters, gate=2)
+    base = {_key(r): r for r in baseline}
+    both = [(r, base[_key(r)]) for r in candidate if _key(r) in base and base[_key(r)]["label"] == r["label"] and r["label"] != ""]
+    nums = [(_key(c), c["pred"] == c["label"], b["pred"] == b["label"]) for c, b in both if kinds.get(c["row"]) == "number"]
+    g = sum(c and not b for _, c, b in nums); ls = sum(b and not c for _, c, b in nums); pn = page_signflip(nums, clusters)
+    taken = [(c, b) for c, b in both if form is None or c["row"] in form]
+    sc, sb = sum(bool(c["silent_wrong"]) for c, _ in taken), sum(bool(b["silent_wrong"]) for _, b in taken)
+    rec["numbers"] = {"cells": len(nums), "gain": g, "loss": ls, "p_page": round(pn, 5), "ok": g + ls >= MIN_DISCORDANT and pn < ALPHA}
+    rec["silent"] = {"cells": len(taken), "candidate": sc, "baseline": sb, "ok": sc <= sb}
+    if not rec["numbers"]["ok"]: rec["reasons"].append(f"number cells: {g} only the candidate reads right against {ls} only the baseline does (one-sided p = {pn:.3f} by page, need < {ALPHA})")
+    if not rec["silent"]["ok"]: rec["reasons"].append(f"more wrong values reach the form unannounced: {sc} against the baseline's {sb} on the same {len(taken)} cells")
+    rec["promoted"] = bool(rec["promoted"] and rec["numbers"]["ok"] and rec["silent"]["ok"]); rec["promoted_by"] = "auto" if rec["promoted"] else None
+    return rec
 
 
 def _run(name):

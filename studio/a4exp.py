@@ -37,6 +37,8 @@ CONDITIONS = {
     "layouts": {"mix": {("number", "single"): 4, ("date", "single"): 2, ("bp", "single"): 1.5, ("date", "stacked"): 4.5, ("bp", "diagonal"): 4.5}},
     "applines": {"same_weights_as": "base", "env": {"CARDSTUDIO_TRAIN_INPUT": "app"}},
     "applines90": {"same_weights_as": "base", "env": {"CARDSTUDIO_TRAIN_INPUT": "app", "CARDSTUDIO_LINE_SPAN": "0.9"}},
+    # pretrained on synthetic cells the phone's way too (lines erased), then fine-tuned on the app's input: compare with applines
+    "applines_synth": {"app_input": True, "env": {"CARDSTUDIO_TRAIN_INPUT": "app"}},
 }
 HP = {"patience": 40}          # every condition the same; shorter than the shipped 80 so the experiment fits in hours, not days
 
@@ -60,9 +62,9 @@ def pretrain(cond, images, epochs):
     kw = CONDITIONS[cond]
     with tempfile.TemporaryDirectory() as d:
         w = Path(d) / "w.pt"
-        synthexp.pretrain(str(w), images, epochs, log=lambda m: _status(cond, "pretrain", m.strip()), arch=ARCH, **{k: v for k, v in kw.items() if k in ("mix", "lookalike_rate")})
+        synthexp.pretrain(str(w), images, epochs, log=lambda m: _status(cond, "pretrain", m.strip()), arch=ARCH, **{k: v for k, v in kw.items() if k in ("mix", "lookalike_rate", "app_input")})
         pretrained.adopt(name, w, note=f"A4 experiment, condition {cond}", arch=ARCH,
-                         extra={"images": images, "epochs": epochs, "a4_condition": cond, "lookalike_rate": kw.get("lookalike_rate", 0.0),
+                         extra={"images": images, "epochs": epochs, "a4_condition": cond, "lookalike_rate": kw.get("lookalike_rate", 0.0), "app_input": bool(kw.get("app_input")),
                                 "mix": {f"{k}/{l}": v for (k, l), v in (kw.get("mix") or {}).items()} or "default"})
     return name
 

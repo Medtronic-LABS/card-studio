@@ -29,6 +29,7 @@ MLflow (`studio/.venv-mlflow`), TFLite (`studio/.venv-tflite`) and Label Studio 
 python tools/leakcheck.py .
 CARDPACK_SYNTHETIC=1 python cardpack/test_cardpack.py
 python cardpack/test_grammar.py
+python cardpack/test_app_contract.py
 python -m unittest discover -s studio/tests
 python -m unittest discover -s tools -p "test_*.py"
 ```

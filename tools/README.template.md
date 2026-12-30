@@ -81,6 +81,7 @@ A card can hold several named test sets (`studio/testset.py`, `cards.make_holdou
 - **Block.** Any field, or any named test set, where the baseline wins by the same test.
 - **Watch.** A field or set that is down by more than 2 points without that being significant is listed for the approver; it does not block.
 - **Approve.** `approve CANDIDATE_RUN --by INITIALS` records who signed. A gate that did not pass needs `--override "why"`. Nothing is published or uploaded: installing the pack on a phone stays a manual step.
+- **Page-level test.** `CARDSTUDIO_GATE=2` decides both questions by page instead of by cell (`promote.page_signflip`): a page's cells are read well or badly together, so the cell-level test overstates the evidence. Each page contributes one number, its candidate-right count minus its baseline-right count, and the pages' signs are flipped at random to see how often the total is at least what was observed. Both p-values are in every record; the default gate is unchanged.
 
 ### Retraining loop
 
@@ -104,6 +105,30 @@ The app erases a cell's printed ruled lines before its reader sees it (`anc_read
 - The review screen's own reads (card-scan evidence) always read cells the app's way.
 - `studio/tests/test_app_input.py` writes the app's steps out again from the Dart source and checks the Python paths against them.
 
+### Scoring a reader the way the app runs it
+
+The phone app is fixed; a reader has to work with it as it is. `studio/appscore.py` follows the app step by step, and its docstring names the Dart file each step comes from: a field of kind `text` is never read; lines are erased at the app's own span (0.6, whatever the pack says); the ink gate decides which cells reach the reader; a ranged one-line number is decoded by its grammar whatever the pack says, with a greedy fallback; a value reaches the visit form when it parses; and the health worker is told to check a field only when it is `bp` or `visit_date`, when the value is outside what the field can hold, or when confidence is under 0.4. The pack's `min_confidence`, `status` and `fallback.json` play no part in what the worker sees.
+
+- `python studio/appscore.py run RUN [--blank N]` reads a run's held-out cells that way, each by the fold that never saw its page, and counts per field: exact reads, values that reach the form, wrong values, and wrong values nobody is told to check (silent). `--blank` adds cells the scanner found no ink in, to count values invented on empty cells.
+- `python studio/appscore.py compare CANDIDATE_RUN BASELINE_RUN` compares two readers as the phone runs them: a page-level test on number, date and BP cells, the same on numbers alone, and no more silent wrong values than the baseline.
+- `python studio/appscore.py parity PACK CARD.png LOG` checks the scorer against the app itself: the app's debug reader (`lib/local_reader_debug_main.dart`) logs every cell it reads and dumps the aligned card; Studio reads the same card and the two are compared cell by cell. A difference counts as a mismatch only when the read is stable; a read that changes when the cell's pixels move by a grey level or two cannot be the same on two image libraries and is reported as fragile.
+
+### A pack for the app as it is
+
+`docs/app-contract.md` lists what the app's parser and reader require of a pack. `python cardpack/app_contract.py PACK` checks a finished pack against it, and `cardpack.validate(path, app_compat=True)` includes it. Run it on the final file, after re-keying.
+
+`python cardpack/app_pack.py SRC.cardpack DST.cardpack --version N --name "..." [--manual FIELD,...] [--manual-kinds number,date,bp] [--reads RUN/app_reads.json]` makes the pack the app takes from the pack a training run wrote: the fields get the names the app asks for, the named fields (or kinds) are set to manual entry, the manifest's held-out numbers become the app-exact ones, and a pack with contract findings is not written. A manual field is a field of kind `text`: the app does not read it and leaves the cell for the health worker. That is how a field whose reads are not yet shown to be safe is kept off the form without changing the app; a later pack reads it again by not naming it.
+
+### Gold labels
+
+Almost every number, date and BP label a card has was written by a model. `studio/gold.py` builds the set that says what the cards really say:
+
+- `python studio/gold.py freeze CARD` reserves every scanned page with at most 3 labeled cells as the test set `gold`. No training run can read a gold page.
+- Review tab, "Gold set (blind reading)": one crop at a time and nothing else (no label, no model read, no other reader's answer). A reader types what the cell says, or marks it empty or unreadable. A cell's gold label is the answer two readers gave independently; a third settles the cells the first two differ on.
+- `python studio/gold.py report CARD` shows how often two readers agree (and Cohen's kappa) and what is left for a third reader.
+- `python studio/gold.py score CARD PACK.cardpack --by INITIALS` reads the gold cells with a pack's reader the way the app does and says, field by field, whether the app may read it: at least 140 gold cells on 30 pages, and a 95% upper bound (pages resampled) of at most 5 silent wrong values per 100 (3 for haemoglobin and glucose) with at most 30 checks per 100. Every look is logged.
+- Model-made labels never score: gold decides.
+
 ### Accuracy experiments (stage A4)
 
 `python studio/a4exp.py run [--only base,applines,lookalike,layouts]` pretrains the same network on the same number of synthetic cells with one thing changed, fine-tunes each by cross-validation on the same folds, and compares each with `base` cell by cell (the promotion gate's test). Conditions: look-alike digit swaps (1/2, 7/9, 5/6, 3/7, 4/9), three times as many stacked dates and diagonal pressures, training on the app's input, and training on the app's input with only full-length lines erased (`CARDSTUDIO_LINE_SPAN=0.9`). Results: `studio/experiments/a4/summary.json`. `python studio/a4exp.py phone` reads every finished condition again with its own fold weights on what the phone feeds the reader and compares each with base read the same way (`phone.json`): that is the comparison that predicts the phone.
@@ -112,7 +137,7 @@ The app erases a cell's printed ruled lines before its reader sees it (`anc_read
 
 ### Flag thresholds from outcomes
 
-The app asks the health worker to check a read when its confidence is under the field's `min_confidence` (a fixed 0.7, or 0.5 for tick boxes). `python studio/flagpolicy.py propose --run RUN` picks, per field, the threshold with the best reward over that run's held-out reads: a caught error +1, a needless check -0.2, a silent error -5 (`--silent-cost`, `--check-cost`). A change is proposed only when its gain, resampled over pages, has a 95% lower bound above zero. `--outcomes FILE.json` takes outcomes from elsewhere, such as app scans once their corrections come back, so the same rule follows the reader month by month. Nothing changes the reader's weights.
+A pack's fields carry a `min_confidence` (a fixed 0.7, or 0.5 for tick boxes). The app's ANC and NCD readers do not use it today: they flag at a fixed 0.4 (see "Scoring a reader the way the app runs it"), so an adopted policy changes nothing a health worker sees until the app honours the pack's value. `python studio/flagpolicy.py propose --run RUN` picks, per field, the threshold with the best reward over that run's held-out reads: a caught error +1, a needless check -0.2, a silent error -5 (`--silent-cost`, `--check-cost`). A change is proposed only when its gain, resampled over pages, has a 95% lower bound above zero. `--outcomes FILE.json` takes outcomes from elsewhere, such as app scans once their corrections come back, so the same rule follows the reader month by month. Nothing changes the reader's weights.
 
 `python studio/flagpolicy.py adopt CARD --run RUN --by INITIALS` records a person's decision in `studio/cards/<card>/flag_policy.json`. A new pack uses it only when `CARDSTUDIO_FLAG_POLICY=1`, and its manifest then says which thresholds came from it and who adopted them.
 
@@ -214,6 +239,7 @@ Everything Studio creates lives in gitignored folders: `data/`, `work/`, `studio
 | `CARDSTUDIO_DIGIT_SOURCES` | `mnist,bangladigit-20k,numtadb` | sources read from `data/digits.csv` by the `digits` pool |
 | `CARDSTUDIO_TRAIN_INPUT` | `crops` | `app`: train and cross-validate on what the app feeds its reader (printed lines erased) |
 | `CARDSTUDIO_FLAG_POLICY` | off | `1`: a new pack takes each field's `min_confidence` from the card's adopted flag policy (`flagpolicy.py adopt`) |
+| `CARDSTUDIO_GATE` | `1` | `2`: the promotion check decides by page (sign-flip test) instead of by cell |
 | `CARDSTUDIO_REFEREE` | `studio/referee/model.pt` | the digit referee's weights (review evidence only; without them no referee reads) |
 | `CARDSTUDIO_DATASET_URL` | unset (sync off) | `s3://<bucket>/<prefix>` the card-scan datasets are exported under; with `CARDSTUDIO_DATASET_ENDPOINT` (https, or this machine), `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`, `_REQUIRE_MANIFEST` |
 | `CARDSTUDIO_MLFLOW` | on | `0` stops logging training runs to MLflow |
@@ -228,6 +254,7 @@ Secrets go in a local `.env` (gitignored; the leak check refuses any `.env*` fil
 python tools/leakcheck.py .                             # nothing patient-like or secret in the tree
 CARDPACK_SYNTHETIC=1 python cardpack/test_cardpack.py   # pack format
 python cardpack/test_grammar.py                         # field grammar decoding
+python cardpack/test_app_contract.py                    # the app contract and the app-pack builder
 python -m unittest discover -s studio/tests             # backend
 python -m unittest discover -s tools -p "test_*.py"     # tools, leak check
 ```
@@ -252,6 +279,10 @@ Run `python tools/leakcheck.py .` before every commit; it checks the whole tree,
 | `python studio/audit.py draw CARD [--n 250]` / `report CARD` | sample unchanged card-scan labels for a reviewer, then measure how often they were right |
 | `python studio/retrain_loop.py --card CARD [--dry-run] [--manual] [--no-sync]` | one pass of the retraining loop: sync, purge, import, train when triggered, compare; stops before approval |
 | `python studio/promote.py compare CANDIDATE_RUN BASELINE_RUN` / `approve CANDIDATE_RUN --by INITIALS [--override WHY]` | check whether a candidate reader beats a baseline cell by cell; a person signs the decision |
+| `python studio/appscore.py run RUN [--blank N]` / `compare CANDIDATE BASELINE` / `parity PACK CARD.png LOG` | score a reader the way the phone app reads, fills and flags; compare two readers that way; check the scorer against the app's own debug reader |
+| `python cardpack/app_contract.py PACK` | will the app as it is load this pack and read it as scored? |
+| `python cardpack/app_pack.py SRC DST --version N --name NAME [--manual F,...] [--manual-kinds K,...] [--reads FILE]` | the pack the app takes: re-keyed, chosen fields left for manual entry, app-exact evidence, contract-checked |
+| `python studio/gold.py freeze CARD` / `status CARD` / `report CARD` / `score CARD PACK --by INITIALS` | the gold set: reserve its pages, follow the blind reading, score a pack on it field by field |
 | `python -m studio.import_scans BUNDLE.zip` | import a card-scan training bundle: align each photo, cut the visit's cells, queue the labels for review |
 | `python studio/pretrained.py make NAME` / `list` | build or list synthetic starting weights |
 | `python studio/tflite_export.py add PACK.cardpack` | add a TFLite reader to a pack |

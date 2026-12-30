@@ -383,6 +383,85 @@
     }
    }
   },
+  "/api/card/{card}/gold{name}?": {
+   "get": {
+    "tags": [
+     "card"
+    ],
+    "summary": "GET /api/card/{card}/gold{name}?",
+    "parameters": [
+     {
+      "name": "card",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused or invalid: {\"error\": message}"
+     }
+    }
+   }
+  },
+  "/api/card/{card}/gold/read": {
+   "post": {
+    "tags": [
+     "card"
+    ],
+    "summary": "POST /api/card/{card}/gold/read",
+    "parameters": [
+     {
+      "name": "card",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused or invalid: {\"error\": message}"
+     }
+    },
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/card/{card}/label": {
    "post": {
     "tags": [
