@@ -11,7 +11,7 @@ async function rvInit(){try{const cs=await api('/api/cards'),sel=$('rvcard'),cur
 function rvCard(v){RV.card=v;rvLoad()}
 function rvShowSet(v){RV.show=v;rvLoad()}
 function rvSourceSet(v){RV.source=v;rvLoad()}
-async function rvLoad(){if(!RV.card)return;const el=$('rvlist');el.innerHTML='<div class="tag">Loading…</div>';
+async function rvLoad(){if(!RV.card)return;if(RV.source==='gold')return gdLoad();const el=$('rvlist');el.innerHTML='<div class="tag">Loading…</div>';
  try{const r=await api(`/api/card/${encodeURIComponent(RV.card)}/review?show=${RV.show}${RV.source?`&source=${RV.source}&order=priority`:''}`);RV.cells=r.cells;RV.scan=r.scan_cells||0;rvRender()}catch(e){el.innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
 function rvScanNote(){const n=RV.scan,el=$('rvscannote');
  el.innerHTML=n?`<b>${n}</b> label${n===1?'':'s'} from card scans in the app ${n===1?'is':'are'} waiting for a reviewer and ${n===1?'does':'do'} not train or score until approved.${RV.source?'':' <a onclick="$(\'rvsource\').value=\'scan\';rvSourceSet(\'scan\')">Show them, most likely wrong first &rarr;</a>'}`:''}
@@ -41,3 +41,26 @@ async function rvSave(i){const c=RV.cells[i],v=($('rvlabel'+i).value||'').trim()
  if(!v){alert('Type what the cell says, or use Reject if it cannot be read.');return}
  try{await api(`/api/card/${encodeURIComponent(RV.card)}/review/relabel`,{method:'POST',body:JSON.stringify({page:c.page,field:c.field,col:c.col,label:v,reviewer:who})});rvLoad()}catch(e){alert(e.message)}}
 async function rvMigrate(){if(!RV.card)return;try{const r=await api(`/api/card/${encodeURIComponent(RV.card)}/review/migrate`,{method:'POST',body:'{}'});alert(r.skipped||`Seeded: ${r.approved} approved, ${r.pending} pending`);rvLoad()}catch(e){alert(e.message)}}
+/* Gold set (studio/gold.py): pages no reader ever trains on, read blind. One crop at a time and nothing else on screen: no label, no
+model read, no other reader's answer. Each reader's answers are kept apart under the initials in the Reviewer box; a cell's gold label is
+what two readers answered independently, and a third reader settles the cells the first two differ on. */
+let GD={cell:null,disputed:false};
+const GD_HINT={number:'a number',date:'a date, like 12/3/26',bp:'a blood pressure, like 120/80'};
+function gdThird(v){GD.disputed=v;gdLoad()}
+async function gdLoad(){const el=$('rvlist'),who=($('rvreviewer').value||'').trim(),card=encodeURIComponent(RV.card);$('rvscannote').innerHTML='';
+ if(!who){$('rvcount').textContent='';el.innerHTML='<div class="tag warn">Type your initials in the Reviewer box, then choose the gold set again: each reader\'s answers are kept apart.</div>';return}
+ try{const n=await api(`/api/card/${card}/gold/next?reader=${encodeURIComponent(who)}&disputed=${GD.disputed?1:0}`),c=GD.cell=n.cells[0]||null;
+  $('rvcount').textContent=`${n.done} of ${n.total} read`;
+  const third=`<label class="tag" style="display:block;margin:8px 0"><input type="checkbox" ${GD.disputed?'checked':''} onchange="gdThird(this.checked)"> I am the third reader: show only the cells two readers answered differently</label>`;
+  if(!c){el.innerHTML=third+`<div class="tag">${n.total?'Nothing left for you here. Thank you.':(GD.disputed?'No cells are in dispute yet.':'This card has no gold set yet (python studio/gold.py freeze CARD).')}</div>`;return}
+  el.innerHTML=third+`<div style="display:flex;gap:16px;align-items:center;padding:12px 0;border-top:1px solid var(--line)">
+   <img alt="the cell to read" style="height:120px;max-width:420px;object-fit:contain;border:1px solid var(--line);background:#fff" src="/api/card/${card}/crop/${encodeURIComponent(c.field)}/${encodeURIComponent(c.col)}/${encodeURIComponent(c.page)}.png">
+   <div><div class="tag">Type exactly what is written: ${esc(GD_HINT[c.kind]||c.kind)}. Bangla or Western digits both work.</div>
+    <input id="gdtext" aria-label="what the cell says" style="width:180px;font-size:20px;font-weight:600;margin:6px 0" onkeydown="if(event.key==='Enter')gdSave('')">
+    <div><button class="btn" onclick="gdSave('')">Save (Enter)</button> <button class="btn" onclick="gdSave('empty')" title="nothing is written in this cell">Empty cell</button> <button class="btn" onclick="gdSave('unreadable')" title="something is written but it cannot be read">Cannot read</button></div>
+    <div class="tag" id="gdnote"></div></div></div>`;
+  $('gdtext').focus()}catch(e){el.innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
+async function gdSave(note){const c=GD.cell;if(!c)return;const text=note?'':($('gdtext').value||'').trim();
+ if(!note&&!text){$('gdnote').textContent='Type what the cell says, or use Empty cell or Cannot read.';return}
+ try{await api(`/api/card/${encodeURIComponent(RV.card)}/gold/read`,{method:'POST',body:JSON.stringify({reader:($('rvreviewer').value||'').trim(),page:c.page,field:c.field,col:c.col,text,note})});gdLoad()}
+ catch(e){$('gdnote').innerHTML=`<span class="bad">${esc(e.message)}</span>`}}

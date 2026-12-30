@@ -164,7 +164,7 @@ def read_rows(rows, scores_of, rules):
     for r in rows:
         spec = rules.spec[r["row"]]; px = None
         if spec["kind"] != "text":
-            gray = cv2.imread(str(r["crop"]), 0)
+            gray = r["gray"] if r.get("gray") is not None else cv2.imread(str(r["crop"]), 0)          # gray: a crop already in memory
             if gray is None: raise ValueError(f"no crop for {r['page']} {r['row']} {r['col']}")
             px = cell_input(gray, rules)
         out.append(dict(page=r["page"], row=r["row"], col=r["col"], label=r["label"], pred="", conf=0.0, by_grammar=False, gated=px is None and spec["kind"] != "text"))
@@ -214,6 +214,45 @@ def pack_reads(pack_path, rows, rules=None):
     def scores_of(batch):
         return np.stack([sess.run(None, {name: _to_input(b[None])})[0].reshape(-1, len(rules.classes)) for b in batch])
     return read_rows(rows, scores_of, rules)
+
+
+def card_reads(pack_path, card_png):
+    """Every cell of an aligned card image, cut and read as the app does with this pack. card_png: the card as the app's debug reader
+    dumps it (CardPipeline.debugDumpDir/card.png: warped to the template and normalised). -> the read_rows rows, `row` the pack's field
+    key and `col` the visit as c1, c2..."""
+    import cv2
+    import cleanup
+    pk = cleanup.load_pack(pack_path); rules = Rules.from_pack(pack_path)
+    card = cv2.imread(str(card_png), 0)
+    if card is None: raise ValueError("the card image cannot be read")
+    rows = [{"page": Path(card_png).stem, "row": field, "col": f"c{c + 1}", "label": "", "gray": crop} for _, c, field, crop in cleanup.cut_cells(card, pk, pk.default)]
+    return pack_reads(pack_path, rows, rules)
+
+
+APP_LINE = re.compile(r'LOCALREAD (?P<photo>\S+) v(?P<visit>\d+) (?P<field>\w+)="(?P<text>[^"]*)" conf=(?P<conf>[0-9.]+) ok=(?P<ok>true|false)')
+CONF_TOLERANCE = 0.015          # the app prints two decimals: 0.01 of real difference plus the rounding
+
+
+def app_lines(log_text, photo=None):
+    """The cells the app's debug reader logged (lib/local_reader_debug_main.dart). -> {(field, visit as c1..): (text, confidence, plausible)},
+    of one photo when named. A cell logged more than once keeps its last line."""
+    out = {}
+    for m in APP_LINE.finditer(log_text):
+        if photo is None or m["photo"] == photo: out[(m["field"], f"c{m['visit']}")] = (m["text"], float(m["conf"]), m["ok"] == "true")
+    return out
+
+
+def parity(pack_path, card_png, log_text, photo=None):
+    """Does Studio read the card the way the app did? -> {cells, differ: [{field, visit, app, studio}]}. A cell counts when either side
+    read something; text and the plausible flag must be equal and the confidences within CONF_TOLERANCE."""
+    app = app_lines(log_text, photo); rules = Rules.from_pack(pack_path)
+    mine = {(r["row"], r["col"]): (r["pred"], r["conf"], plausible(rules.spec[r["row"]], r["pred"])) for r in card_reads(pack_path, card_png) if r["pred"]}
+    differ = []
+    for k in sorted(set(app) | set(mine)):
+        a, s = app.get(k), mine.get(k)
+        if a is None or s is None or a[0] != s[0] or a[2] != s[2] or abs(a[1] - s[1]) > CONF_TOLERANCE:
+            differ.append({"field": k[0], "visit": k[1], "app": a and [a[0], a[1], a[2]], "studio": s and [s[0], round(s[1], 3), s[2]]})
+    return {"cells": len(set(app) | set(mine)), "app_cells": len(app), "studio_cells": len(mine), "differ": differ}
 
 
 def machine_blank_rows(card):
@@ -267,7 +306,14 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0]); sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run"); r.add_argument("run"); r.add_argument("--card", default=None); r.add_argument("--blank", type=int, default=0); r.add_argument("--json", action="store_true")
     p = sub.add_parser("pack"); p.add_argument("pack"); p.add_argument("run"); p.add_argument("--card", default=None); p.add_argument("--json", action="store_true")
+    q = sub.add_parser("parity", help="compare Studio's reads of an aligned card with what the app's debug reader logged for it")
+    q.add_argument("pack"); q.add_argument("card_png"); q.add_argument("log"); q.add_argument("--photo", default=None)
     a = ap.parse_args()
+    if a.cmd == "parity":
+        res = parity(a.pack, a.card_png, Path(a.log).read_text(errors="replace"), a.photo)
+        print(f"{res['cells']} cells (app {res['app_cells']}, Studio {res['studio_cells']}); {len(res['differ'])} differ")
+        for d in res["differ"]: print("  ", json.dumps(d))
+        sys.exit(1 if res["differ"] or not res["cells"] else 0)
     run = Path(a.run) if Path(a.run).is_dir() else HERE / "runs" / a.run
     card = a.card or json.loads((run / "trainer_args.json").read_text())["args"]["card"]
     if a.cmd == "run":
