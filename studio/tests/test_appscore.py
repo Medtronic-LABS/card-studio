@@ -116,5 +116,21 @@ class Cells(unittest.TestCase):
         self.assertEqual((t["blank"]["cells"], t["blank"]["silent_wrong"]), (1, 1))                  # a value invented on an empty cell
 
 
+class AppLog(unittest.TestCase):
+    LOG = ('12-30 13:35:01.100 I/flutter (71): LOCALREAD a.jpg card=anc v21 inliers=900 findMs=300 readMs=600 cells=88 withText=3\n'
+           '12-30 13:35:01.101 I/flutter (71): LOCALREAD a.jpg v1 weight_kg="45" conf=0.93 ok=true\n'
+           '12-30 13:35:01.102 I/flutter (71): LOCALREAD a.jpg v2 bp="110/70" conf=0.39 ok=true\n'
+           '12-30 13:35:01.103 I/flutter (71): LOCALREAD a.jpg v2 usg="q" conf=0.10 ok=false\n'
+           '12-30 13:35:01.104 I/flutter (71): LOCALREAD b.jpg v1 weight_kg="50" conf=1.00 ok=true\n'
+           '12-30 13:35:01.105 I/flutter (71): LOCALREAD a.jpg repo visit1 date=null wt=45.0 bp=null/null hb=null conf=0.93\n')
+
+    def test_the_apps_debug_lines_are_read_cell_by_cell(self):
+        a = A.app_lines(self.LOG, "a.jpg")
+        self.assertEqual(a, {("weight_kg", "c1"): ("45", 0.93, True), ("bp", "c2"): ("110/70", 0.39, True), ("usg", "c2"): ("q", 0.10, False)})
+        self.assertEqual(len(A.app_lines(self.LOG)), 3)                           # without a photo name, a later photo's line for the same cell wins
+        self.assertEqual(A.app_lines(self.LOG)[("weight_kg", "c1")][0], "50")
+        self.assertEqual(A.app_lines("nothing here"), {})
+
+
 if __name__ == "__main__":
     unittest.main()

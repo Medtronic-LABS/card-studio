@@ -242,17 +242,45 @@ def app_lines(log_text, photo=None):
     return out
 
 
-def parity(pack_path, card_png, log_text, photo=None):
-    """Does Studio read the card the way the app did? -> {cells, differ: [{field, visit, app, studio}]}. A cell counts when either side
-    read something; text and the plausible flag must be equal and the confidences within CONF_TOLERANCE."""
-    app = app_lines(log_text, photo); rules = Rules.from_pack(pack_path)
-    mine = {(r["row"], r["col"]): (r["pred"], r["conf"], plausible(rules.spec[r["row"]], r["pred"])) for r in card_reads(pack_path, card_png) if r["pred"]}
-    differ = []
+NOISE_DRAWS, NOISE_LEVELS = 16, 2          # how a cell is shaken to see whether its read is stable: this many times, by up to this many grey levels
+
+
+def parity(pack_path, card_png, log_text, photo=None, seed=0):
+    """Does Studio read the card the way the app did? A cell counts when either side read something.
+    -> {cells, same, fragile: [...], mismatch: [...]}, each entry {field, visit, app, studio}.
+    same: equal text and plausible flag, confidences within CONF_TOLERANCE.
+    fragile: the two differ, and so does Studio from itself when the cell's pixels move by a grey level or two (of 255). The phone's image
+      library and this machine's round differently by about that much, so such a read cannot be the same on both; it says the reader is
+      unsure of the cell, not that the two pipelines differ.
+    mismatch: the two differ on a read that such a change does not move, or one side read a cell the other's ink gate rejected.
+      Any mismatch means Studio's score does not describe the phone."""
+    import cv2
+    import onnxruntime as ort
+    import cardpack as cp
+    import cleanup
+    app = app_lines(log_text, photo); rules = Rules.from_pack(pack_path); pk = cleanup.load_pack(pack_path)
+    card = cv2.imread(str(card_png), 0)
+    if card is None: raise ValueError("the card image cannot be read")
+    crops = {(f, f"c{c + 1}"): crop for _, c, f, crop in cleanup.cut_cells(card, pk, pk.default)}
+    sess = ort.InferenceSession(cp.read(pack_path)["reader.onnx"], providers=["CPUExecutionProvider"]); name = sess.get_inputs()[0].name
+
+    def read(px, field):
+        text, conf, _ = read_scores(sess.run(None, {name: _to_input(px[None])})[0].reshape(-1, len(rules.classes)), rules.spec[field], rules)
+        return text, conf, plausible(rules.spec[field], text)
+
+    inputs = {k: (None if rules.spec[k[0]]["kind"] == "text" else cell_input(crop, rules)) for k, crop in crops.items()}
+    mine = {k: read(px, k[0]) for k, px in inputs.items() if px is not None}; mine = {k: v for k, v in mine.items() if v[0]}
+    rng = np.random.default_rng(seed); same = 0; fragile = []; mismatch = []
     for k in sorted(set(app) | set(mine)):
         a, s = app.get(k), mine.get(k)
-        if a is None or s is None or a[0] != s[0] or a[2] != s[2] or abs(a[1] - s[1]) > CONF_TOLERANCE:
-            differ.append({"field": k[0], "visit": k[1], "app": a and [a[0], a[1], a[2]], "studio": s and [s[0], round(s[1], 3), s[2]]})
-    return {"cells": len(set(app) | set(mine)), "app_cells": len(app), "studio_cells": len(mine), "differ": differ}
+        if a is not None and s is not None and a[0] == s[0] and a[2] == s[2] and abs(a[1] - s[1]) <= CONF_TOLERANCE: same += 1; continue
+        entry = {"field": k[0], "visit": k[1], "app": a and [a[0], a[1], a[2]], "studio": s and [s[0], round(s[1], 3), s[2]]}
+        px = inputs.get(k)
+        if a is None or s is None or px is None: mismatch.append(entry); continue
+        noisy = [read(np.clip(px.astype(np.int16) + rng.integers(-NOISE_LEVELS, NOISE_LEVELS + 1, px.shape), 0, 255).astype(np.uint8), k[0]) for _ in range(NOISE_DRAWS)]
+        moved = any(t != s[0] for t, _, _ in noisy) or max(abs(c - s[1]) for _, c, _ in noisy) > CONF_TOLERANCE
+        (fragile if moved else mismatch).append(entry)
+    return {"cells": len(set(app) | set(mine)), "app_cells": len(app), "studio_cells": len(mine), "same": same, "fragile": fragile, "mismatch": mismatch}
 
 
 def machine_blank_rows(card):
@@ -308,12 +336,36 @@ if __name__ == "__main__":
     p = sub.add_parser("pack"); p.add_argument("pack"); p.add_argument("run"); p.add_argument("--card", default=None); p.add_argument("--json", action="store_true")
     q = sub.add_parser("parity", help="compare Studio's reads of an aligned card with what the app's debug reader logged for it")
     q.add_argument("pack"); q.add_argument("card_png"); q.add_argument("log"); q.add_argument("--photo", default=None)
+    c = sub.add_parser("compare", help="two runs as the phone runs them: is the candidate better, by page, without more silent wrong values?")
+    c.add_argument("candidate"); c.add_argument("baseline"); c.add_argument("--card", default=None)
     a = ap.parse_args()
+    if a.cmd == "compare":
+        import promote
+        dirs = [Path(x) if Path(x).is_dir() else HERE / "runs" / x for x in (a.candidate, a.baseline)]
+        card = a.card or json.loads((dirs[0] / "trainer_args.json").read_text())["args"]["card"]; rules = Rules.from_card(card); both = []
+        for d in dirs:
+            f = d / "app_reads.json"
+            if not f.exists(): f.write_text(json.dumps(fold_reads(d, card, rules)))
+            both.append(json.loads(f.read_text()))
+        kinds = {k: v["kind"] for k, v in rules.spec.items()}
+        rec = promote.decide_app(both[0], both[1], kinds, form={k for k in rules.spec if rules.in_form(k)})
+        rec.update(candidate=dirs[0].name, baseline=dirs[1].name, card=card, labels="team-reviewed or model-made, not verified by a reader of the script")
+        (dirs[0] / "app_promotion.json").write_text(json.dumps(rec, indent=1))
+        h, n, s = rec["hard"], rec["numbers"], rec["silent"]
+        print(f"{'PASS' if rec['promoted'] else 'NOT PASSED'}: {rec['candidate']} against {rec['baseline']}, {rec['paired_cells']} cells read by both, page-level test")
+        print(f"  number + date + bp: {h['gain']} only the candidate right, {h['loss']} only the baseline; p by page {h['p_page']} (by cell {h['p']}); difference {100 * h['diff']:+.1f} points (95% {100 * h['ci'][0]:+.1f} to {100 * h['ci'][1]:+.1f})")
+        print(f"  numbers alone: {n['gain']} against {n['loss']}; p by page {n['p_page']}")
+        print(f"  silent wrong values on the form's fields: candidate {s['candidate']}, baseline {s['baseline']} ({s['cells']} cells)")
+        for r in rec["reasons"]: print("  -", r)
+        if rec["watch"]: print("  watch:", ", ".join(rec["watch"]))
+        sys.exit(0 if rec["promoted"] else 1)
     if a.cmd == "parity":
         res = parity(a.pack, a.card_png, Path(a.log).read_text(errors="replace"), a.photo)
-        print(f"{res['cells']} cells (app {res['app_cells']}, Studio {res['studio_cells']}); {len(res['differ'])} differ")
-        for d in res["differ"]: print("  ", json.dumps(d))
-        sys.exit(1 if res["differ"] or not res["cells"] else 0)
+        print(f"{res['cells']} cells (app {res['app_cells']}, Studio {res['studio_cells']}): {res['same']} the same, {len(res['fragile'])} fragile "
+              f"(the read moves when the pixels move by a grey level or two), {len(res['mismatch'])} mismatch")
+        for d in res["mismatch"]: print("   MISMATCH", json.dumps(d))
+        for d in res["fragile"]: print("   fragile ", json.dumps(d))
+        sys.exit(1 if res["mismatch"] or not res["cells"] else 0)
     run = Path(a.run) if Path(a.run).is_dir() else HERE / "runs" / a.run
     card = a.card or json.loads((run / "trainer_args.json").read_text())["args"]["card"]
     if a.cmd == "run":

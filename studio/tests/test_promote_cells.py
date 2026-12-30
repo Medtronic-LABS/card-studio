@@ -73,6 +73,70 @@ class Gate(unittest.TestCase):
         self.assertGreater(P.mcnemar_greater(5, 5), 0.5); self.assertGreater(P.mcnemar_greater(0, 10), 0.99)
 
 
+def page_reads(pages, per_page, right_pages):
+    """`pages` pages of `per_page` pulse cells each; every cell on the first `right_pages` pages is read right, the rest wrong."""
+    return [{"page": f"p-{p:03d}", "row": "pulse", "col": f"c{c}", "label": "74", "pred": "74" if p < right_pages else "98"} for p in range(pages) for c in range(per_page)]
+
+
+class PageGate(unittest.TestCase):
+    def test_a_gain_that_sits_on_two_pages_passes_by_cell_and_not_by_page(self):
+        base = page_reads(8, 10, 0); cand = page_reads(8, 10, 2)                       # 20 cells gained, all on 2 of 8 pages
+        by_cell = P.decide_cells(cand, base, KINDS, gate=1); by_page = P.decide_cells(cand, base, KINDS, gate=2)
+        self.assertTrue(by_cell["promoted"]); self.assertLess(by_cell["hard"]["p"], 0.001)
+        self.assertFalse(by_page["promoted"]); self.assertEqual(by_page["hard"]["p_page"], 0.25)      # two pages agree in sign one time in four
+        self.assertIn("by page", by_page["reasons"][0]); self.assertEqual((by_cell["gate"], by_page["gate"]), (1, 2))
+
+    def test_a_gain_spread_over_many_pages_passes_by_page_too(self):
+        base = page_reads(12, 3, 0); cand = page_reads(12, 3, 10)
+        d = P.decide_cells(cand, base, KINDS, gate=2); self.assertTrue(d["promoted"]); self.assertLess(d["hard"]["p_page"], 0.01)
+
+    def test_the_page_test_itself(self):
+        pair = lambda page, c, b: ((page, "pulse", "c1"), c, b)
+        self.assertEqual(P.page_signflip([]), 1.0)
+        self.assertEqual(P.page_signflip([pair("a", True, False)]), 0.5)
+        self.assertEqual(P.page_signflip([pair(p, True, False) for p in "abcde"]), 1 / 32)
+        self.assertEqual(P.page_signflip([pair(p, False, True) for p in "abcde"]), 1.0)
+        self.assertEqual(P.page_signflip([pair(p, True, False) for p in "abcde"], clusters={p: "W1" for p in "abcde"}), 0.5)      # one writer: one unit
+        many = [pair(f"p{i}", True, False) for i in range(30)]; self.assertLess(P.page_signflip(many), 0.001)               # sampled, not enumerated
+        self.assertEqual(P.page_signflip(many, seed=3), P.page_signflip(many, seed=3))
+
+    def test_the_default_gate_is_unchanged_and_the_setting_switches_it(self):
+        with mock.patch.dict("os.environ", {}, clear=False):
+            import os
+            os.environ.pop("CARDSTUDIO_GATE", None); self.assertEqual(P.gate_version(), 1)
+            os.environ["CARDSTUDIO_GATE"] = "2"; self.assertEqual(P.gate_version(), 2)
+        base = page_reads(8, 10, 0); cand = page_reads(8, 10, 2)
+        self.assertTrue(P.decide_cells(cand, base, KINDS)["promoted"])                 # no setting: the cell test, as before
+
+    def test_a_field_that_got_worse_on_many_pages_blocks_by_page(self):
+        base = page_reads(12, 3, 0) + [dict(r, row="bp") for r in page_reads(12, 3, 12)]
+        cand = page_reads(12, 3, 12) + [dict(r, row="bp") for r in page_reads(12, 3, 0)]
+        d = P.decide_cells(cand, base, KINDS, gate=2)
+        bp = next(f for f in d["fields"] if f["name"] == "bp"); self.assertTrue(bp["worse"]); self.assertLess(bp["p_page_worse"], 0.01); self.assertFalse(d["promoted"])
+
+
+class AppGate(unittest.TestCase):
+    def rows(self, pages, per_page, right_pages, silent_pages=0):
+        out = page_reads(pages, per_page, right_pages)
+        for r in out: r["silent_wrong"] = r["pred"] != r["label"] and int(r["page"][2:]) >= pages - silent_pages
+        return out
+
+    def test_better_numbers_and_no_more_silent_wrong_values_passes(self):
+        d = P.decide_app(self.rows(12, 3, 10, silent_pages=1), self.rows(12, 3, 0, silent_pages=6), KINDS)
+        self.assertTrue(d["promoted"]); self.assertEqual((d["numbers"]["gain"], d["numbers"]["loss"]), (30, 0))
+        self.assertEqual((d["silent"]["candidate"], d["silent"]["baseline"], d["silent"]["ok"]), (3, 18, True)); self.assertEqual(d["gate"], 2)
+
+    def test_more_silent_wrong_values_blocks_a_reader_that_reads_better(self):
+        d = P.decide_app(self.rows(12, 3, 10, silent_pages=2), self.rows(12, 3, 0, silent_pages=0), KINDS)
+        self.assertFalse(d["promoted"]); self.assertFalse(d["silent"]["ok"]); self.assertIn("unannounced", d["reasons"][-1])
+
+    def test_only_the_forms_fields_count_as_silent_and_empty_label_cells_are_left_out(self):
+        cand = self.rows(12, 3, 10, silent_pages=2); base = self.rows(12, 3, 0)
+        self.assertTrue(P.decide_app(cand, base, KINDS, form=set())["silent"]["ok"])    # the form takes none of these fields
+        for r in cand + base: r["label"] = ""
+        self.assertEqual(P.decide_app(cand, base, KINDS)["numbers"]["cells"], 0)
+
+
 class Sign(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup); self.runs = Path(self.tmp.name) / "runs"
