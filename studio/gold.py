@@ -94,7 +94,7 @@ def tasks(card):
     if p.exists(): return [tuple(c) for c in json.loads(p.read_text())["cells"]]
     pages = _pages(card); hard = hard_fields(card)
     empty = sorted({(r["page"], r["row"], r["col"]) for r in _read(card, "cells.csv") if r["page"] in pages and r["row"] in hard and r.get("ink") == "0"
-                    and (cards.crops_dir(card) / r["row"] / r["col"] / f"{r['page']}.png").exists()})
+                    and (_card_dir(card) / "crops" / r["row"] / r["col"] / f"{r['page']}.png").exists()})
     pick = sorted(random.Random(BLANK_SEED).sample(empty, min(BLANK_SAMPLE, len(empty))))
     out = sorted(set(cells(card)) | set(pick))
     tmp = p.with_suffix(".json.tmp"); tmp.write_text(json.dumps({"made": time.strftime("%Y-%m-%d %H:%M"), "inked": len(cells(card)), "empty_sample": len(pick), "cells": out})); tmp.replace(p)
@@ -261,7 +261,7 @@ def score(card, pack_path, by):
     full = appscore.Rules.from_card(card, grammar_everywhere=False)          # for the field names: the pack's fields are named as the app names them
     back = {v: k for k, v in full.names.items()}
     rules.spec = {back.get(k, k): v for k, v in rules.spec.items()}; rules.names = dict(full.names)
-    rows = [{"page": p, "row": f, "col": c, "label": lab, "crop": str(cards.crops_dir(card) / f / c / f"{p}.png")} for (p, f, c), lab in sorted(gold.items()) if (p, f, c) not in had]
+    rows = [{"page": p, "row": f, "col": c, "label": lab, "crop": str(_card_dir(card) / "crops" / f / c / f"{p}.png")} for (p, f, c), lab in sorted(gold.items()) if (p, f, c) not in had]
     got = appscore.pack_reads(pack_path, rows, rules)
     fields = {}
     for f in sorted({r["row"] for r in got}):
