@@ -122,7 +122,9 @@ def check_members(members):
     """Every rule, on a pack's members {name: bytes}. -> list of findings."""
     try: man = json.loads(members["manifest.json"]); fld = json.loads(members["fields.json"])
     except (KeyError, ValueError) as e: return [f"manifest.json or fields.json cannot be read: {type(e).__name__}"]
-    out = check_docs(man, fld, names=members.keys())
+    try: out = check_docs(man, fld, names=members.keys())
+    except (KeyError, TypeError, AttributeError) as e:          # not the documents a card pack has: say so instead of failing
+        return [f"manifest.json or fields.json is not a card pack's ({type(e).__name__}: {e}); run cardpack.validate for the details"]
     if "reader.onnx" in members: out += check_reader(members["reader.onnx"], len(fld["classes"]))
     return out
 

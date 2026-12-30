@@ -115,6 +115,11 @@ class Reader(unittest.TestCase):
             write("crops.zip"); self.assertTrue(any("unexpected member" in x for x in AC.check(p)))
             p.write_bytes(b"not a zip"); self.assertTrue(AC.check(p)[0].startswith("archive"))
 
+    def test_documents_that_are_not_a_card_packs_are_a_finding_not_a_crash(self):
+        self.assertIn("cannot be read", AC.check_members({})[0])
+        found = AC.check_members({"manifest.json": json.dumps({"format": "cardpack/1", "id": "anc"}), "fields.json": json.dumps({"fields": {}})})
+        self.assertEqual(len(found), 1); self.assertIn("is not a card pack's", found[0])
+
 
 class AppPack(unittest.TestCase):
     def members(self):
