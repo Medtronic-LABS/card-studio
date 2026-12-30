@@ -318,7 +318,12 @@ def main():
         gate = {}; dec = {}; cv_g = metrics([dict(p, pred=p["pred_grammar"]) for p in preds if "pred_grammar" in p])
         for f in fld["fields"]:
             m = cv.get(f["key"]); g = cv_g.get(f["key"])
-            if m and g and g["n"] >= 10 and g["k"] >= m["k"]:       # grammar decoding only where held-out cells show it at least as good as greedy
+            # A ranged one-line number is read by its grammar on the phone whatever the pack says (anc_reader.dart numberGrammar). The pack says
+            # so too, with the posterior as its confidence: without the two keys the app reports a confidence that stays at 1 and never flags
+            # the field (cardpack/app_contract.py). Its held-out score is then the grammar's, which is what the phone will do.
+            ranged = f["kind"] == "number" and f.get("range") is not None and f.get("layout", "single") == "single"
+            if ranged: f["decode"] = "grammar"; f["grammar_confidence"] = "posterior"
+            if m and g and (ranged or (g["n"] >= 10 and g["k"] >= m["k"])):       # other fields: grammar only where held-out cells show it at least as good as greedy
                 f["decode"] = "grammar"; f["grammar_confidence"] = "posterior"; dec[f["key"]] = dict(decode="grammar", greedy_k=m["k"], grammar_k=g["k"]); m = cv[f["key"]] = g
                 if f["kind"] == "date": f.setdefault("date", {"years": list(constrained.YEARS)})
             elif m and g: dec[f["key"]] = dict(decode="greedy", greedy_k=m["k"], grammar_k=g["k"]); f.pop("decode", None); f.pop("grammar_confidence", None)
@@ -350,7 +355,9 @@ def main():
                                       "split_unit": f"writer ({n_units} writers)" if unit == "writer" else "page (writer unknown)", "split_file_sha256": hashlib.sha256(split_bytes).hexdigest(),
                                       "reader_trained_on": f"all {len(pages)} labeled pages for {epochs} epochs (the shipped weights have no held-out number of their own)",
                                       "gate": {"target_lower_bound_pct": a.target, "min_n": a.min_n},
-                                      "per_field": {k: dict(n=v["n"], correct=v["k"], ci95=[round(v["lo"], 4), round(v["hi"], 4)]) for k, v in cv.items()}}}
+                                      # a text field is never read by the app, so its cells are no evidence of what the pack does on a phone
+                                      "per_field": {k: dict(n=v["n"], correct=v["k"], ci95=[round(v["lo"], 4), round(v["hi"], 4)]) for k, v in cv.items()
+                                                    if k not in {f["key"] for f in fld["fields"] if f["kind"] == "text"}}}}
         mem.pop("reader.tflite", None); man["reader"].pop("tflite", None)
         if tfl_bytes: mem["reader.tflite"] = tfl_bytes; man["reader"]["tflite"] = tflite_export.manifest_entry(tfl, man["reader"])
         mem["reader.onnx"] = onnx_path.read_bytes(); mem["fields.json"] = json.dumps(fld, indent=1, ensure_ascii=False).encode()

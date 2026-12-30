@@ -258,6 +258,29 @@ def extend_holdout(card, name="main", fraction=HOLDOUT_FRACTION, seed=20261103):
     return {"name": name, "added_writers": sorted(pick), "added_pages": len(add), "new_writers": len(new)}
 
 
+def reserve_pages(card, name, pages, role="gate", how=""):
+    """Reserve a named test set from pages chosen by a stated rule, not drawn at random (gold.py: the pages that carry almost no labels,
+    so reserving them costs training next to nothing). The same promises as make_holdout: refused when the name is taken, when a page is
+    not one of the card's or already sits in another set, or when too few labeled pages would be left to train on. `how` says, in words,
+    how the pages were chosen; it is kept in the record. -> the set's record."""
+    if not HOLDOUT_NAME.match(name): raise ValueError("a test set's name is lower-case letters, digits, _ or -, starting with a letter (at most 24)")
+    if role not in HOLDOUT_ROLES: raise ValueError(f"role must be one of {', '.join(HOLDOUT_ROLES)}")
+    sets = holdout_sets(card)
+    if any(s["name"] == name for s in sets): raise ValueError(f"this card already has a test set named {name}; choosing its pages again after seeing results would make it a tuning set")
+    pages = sorted(set(pages))
+    if not pages: raise ValueError("no pages to reserve")
+    taken = {p for s in sets for p in s["pages"]}; known = set(known_pages(card)) | taken
+    if unknown := [p for p in pages if p not in known]: raise ValueError(f"{len(unknown)} page(s) are not this card's (first: {unknown[0]})")
+    if both := [p for p in pages if p in taken]: raise ValueError(f"{len(both)} page(s) already sit in another test set (first: {both[0]})")
+    rows, _ = labels(card)                                   # labeled cells on pages no set holds yet
+    left = {r["page"] for r in rows} - set(pages)
+    if len(left) < HOLDOUT_MIN_TRAIN_PAGES: raise ValueError(f"reserving these {len(pages)} pages would leave {len(left)} labeled pages to train on (need {HOLDOUT_MIN_TRAIN_PAGES})")
+    rec = {"name": name, "role": role, "source": None, "pages": pages, "unit": "page", "units": len(pages), "seen_units": None, "fraction": None, "seed": None,
+           "created": time.strftime("%Y-%m-%d %H:%M"), "labeled_cells": sum(r["page"] in set(pages) for r in rows), "extended": [], "how": str(how)[:300]}
+    _write_holdout(card, sets + [rec])
+    return rec
+
+
 def holdout_status(card):
     """For the panel: {exists, pages, unit, units, cells, train_pages} (the numbers of the test set and of what is left to train on)."""
     h = holdout(card); held = set(h["pages"]) if h else set()

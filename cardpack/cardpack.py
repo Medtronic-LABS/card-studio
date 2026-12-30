@@ -109,8 +109,9 @@ def _check_tflite(blob, t, ncls):
         return [f"reader.tflite: {type(e).__name__}: {e}"]
 
 
-def validate(path, check_reader=True) -> list:
-    """-> list of error strings; empty list means the pack is valid."""
+def validate(path, check_reader=True, app_compat=False) -> list:
+    """-> list of error strings; empty list means the pack is valid. app_compat: also ask whether the phone app as it is today will load
+    the pack and read it the way Studio scored it (app_contract.py; run it on the final file, after any re-keying)."""
     try:
         m = read(path)
     except Exception as e:
@@ -248,6 +249,9 @@ def validate(path, check_reader=True) -> list:
             errs.append(f"reader.onnx: {type(e).__name__}: {e}")
         if "reader.tflite" in m and "tflite" in man["reader"]:
             errs += _check_tflite(m["reader.tflite"], man["reader"]["tflite"], ncls)
+    if app_compat and not errs:
+        import app_contract
+        errs += app_contract.check(path) if check_reader else app_contract.check_docs(man, fld, names=m.keys())
     return errs
 
 
